@@ -47,6 +47,7 @@ self.onmessage = (event) => {
 
   // Frame 0 is the conserved pixel source for the entire video!
   const src = extractRGB(framesRgba[0], count);
+  framesRgba[0] = null; // Free raw RGBA buffer immediately for long videos
   const srArr = src.r, sgArr = src.g, sbArr = src.b;
 
   // targetToSource[t] = source pixel index sitting at slot t
@@ -67,10 +68,10 @@ self.onmessage = (event) => {
 
   // Per-frame pass count: because consecutive video frames are coherent,
   // warm-starting from the previous frame converges in far fewer passes!
-  const resScale = size <= 96 ? 1.0 : size <= 128 ? 0.85 : size <= 192 ? 0.62 : 0.45;
+  const resScale = size <= 96 ? 1.0 : size <= 128 ? 0.85 : size <= 192 ? 0.62 : size <= 256 ? 0.45 : size <= 384 ? 0.30 : 0.22;
   const basePasses = quality === 'fast' ? 16 : quality === 'high' ? 48 : 28;
-  const passesPerFrame = Math.max(10, Math.round(basePasses * resScale));
-  const attemptsPerPass = Math.round(count * 1.5);
+  const passesPerFrame = Math.max(6, Math.round(basePasses * resScale));
+  const attemptsPerPass = Math.round(count * (size >= 384 ? 1.15 : 1.5));
 
   const prevX = new Int16Array(count);
   const prevY = new Int16Array(count);
@@ -78,6 +79,7 @@ self.onmessage = (event) => {
 
   for (let f = 1; f < totalFrames; f++) {
     const dst = extractRGB(framesRgba[f], count);
+    framesRgba[f] = null; // Free raw RGBA buffer immediately to keep RAM low on full-length videos
     const drArr = dst.r, dgArr = dst.g, dbArr = dst.b;
 
     // Record where every source pixel currently sits at the end of frame f-1

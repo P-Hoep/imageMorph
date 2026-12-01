@@ -71,6 +71,8 @@ const fpsValue = document.getElementById('fpsValue');
 const startSecInput = document.getElementById('startSecInput');
 const durationSlider = document.getElementById('durationSlider');
 const durationValue = document.getElementById('durationValue');
+const btnFullLength = document.getElementById('btnFullLength');
+const frameEstimateHelp = document.getElementById('frameEstimateHelp');
 const resolutionSelect = document.getElementById('resolutionSelect');
 const resolutionBadge = document.getElementById('resolutionBadge');
 const proximitySlider = document.getElementById('proximitySlider');
@@ -122,7 +124,8 @@ const state = {
   cropMode: 'cover',
 
   // Solved data
-  originalFrames: [],   // Array of Uint8ClampedArray (N x N RGBA) for PiP comparison
+  frame0Rgba: null,     // Full N x N RGBA of Frame 0 (conserved pixel pool)
+  pipThumbs: [],        // Lightweight 64x64 RGBA thumbnails for PiP comparison (low RAM for long videos)
   perms: [],            // Array of Int32Array (sourceIdx -> targetSlot) per keyframe
   totalFrames: 0,
   interpStyle: 'smooth',
@@ -144,21 +147,28 @@ const state = {
   gifLoopMode: 'forward',
 };
 
-// Offscreen PiP helper canvas
+// Offscreen PiP helper canvas (lightweight 64x64 thumbnails so full-length videos use minimal RAM)
+const PIP_SIZE = 64;
 const pipGridCanvas = document.createElement('canvas');
-const pipGridCtx = pipGridCanvas.getContext('2d');
+pipGridCanvas.width = PIP_SIZE;
+pipGridCanvas.height = PIP_SIZE;
+const pipGridCtx = pipGridCanvas.getContext('2d', { willReadFrequently: true });
 
 function drawOriginalPiP(frameIdx) {
-  if (!pipToggle.checked || !state.originalFrames[frameIdx]) return;
-  const size = state.size;
-  if (pipGridCanvas.width !== size) {
-    pipGridCanvas.width = size;
-    pipGridCanvas.height = size;
-  }
-  const imgData = new ImageData(state.originalFrames[frameIdx], size, size);
+  if (!pipToggle.checked || !state.pipThumbs[frameIdx]) return;
+  const imgData = new ImageData(state.pipThumbs[frameIdx], PIP_SIZE, PIP_SIZE);
   pipGridCtx.putImageData(imgData, 0, 0);
-  pipCtx.imageSmoothingEnabled = false;
+  pipCtx.imageSmoothingEnabled = true;
   pipCtx.drawImage(pipGridCanvas, 0, 0, pipCanvas.width, pipCanvas.height);
+}
+
+function updateFrameEstimateUI() {
+  const maxDur = state.sourceMode === 'file'
+    ? Math.max(0.5, state.videoDuration - state.startSec)
+    : state.durationSec;
+  const actualDur = Math.min(state.durationSec, maxDur);
+  const estFrames = Math.max(2, Math.round(actualDur * state.fps) + (state.sourceMode === 'file' ? 1 : 0));
+  frameEstimateHelp.textContent = `Estimated: ${estFrames.toLocaleString()} keyframes (${actualDur.toFixed(1)}s @ ${state.fps} fps)`;
 }
 
 // Built-in Procedural Animated Demo Videos (so the page works immediately!)
@@ -286,6 +296,7 @@ function seekVideo(video, timeSec) {
 
 async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
   const frames = [];
+  const pipThumbs = [];
   const sampleCanvas = document.createElement('canvas');
   sampleCanvas.width = size;
   sampleCanvas.height = size;
@@ -293,31 +304,40 @@ async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
+  const capturePipThumb = (srcCanvas) => {
+    pipGridCtx.drawImage(srcCanvas, 0, 0, PIP_SIZE, PIP_SIZE);
+    return pipGridCtx.getImageData(0, 0, PIP_SIZE, PIP_SIZE).data;
+  };
+
   if (state.sourceMode === 'demo') {
-    const count = Math.max(4, Math.min(180, Math.round(durationSec * fps)));
-    for (let i = 0; i < count; i++) {
-      frames.push(renderDemoFrame(state.demoId, i / count, size));
-    }
-    // Render thumb from frame 0
-    const tCtx = videoThumbCanvas.getContext('2d');
+    const count = Math.max(4, Math.round(durationSec * fps));
     const tmp = document.createElement('canvas');
-    tmp.width = size; tmp.height = size;
-    tmp.getContext('2d').putImageData(new ImageData(frames[0], size, size), 0, 0);
-    tCtx.drawImage(tmp, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
-    return frames;
+    tmp.width = size;
+    tmp.height = size;
+    const tmpCtx = tmp.getContext('2d');
+    for (let i = 0; i < count; i++) {
+      const rgba = renderDemoFrame(state.demoId, i / count, size);
+      frames.push(rgba);
+      tmpCtx.putImageData(new ImageData(rgba, size, size), 0, 0);
+      pipThumbs.push(capturePipThumb(tmp));
+      if (i === 0) {
+        videoThumbCanvas.getContext('2d').drawImage(tmp, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+      }
+    }
+    return { frames, pipThumbs };
   }
 
-  // Real uploaded video extraction
+  // Real uploaded video extraction — supports full length of the video!
   const v = hiddenVideo;
   const maxDur = Math.max(0.2, v.duration - startSec);
   const actualDur = Math.min(durationSec, maxDur);
-  const count = Math.max(2, Math.min(200, Math.round(actualDur * fps) + 1));
+  const count = Math.max(2, Math.round(actualDur * fps) + 1);
 
   const vw = v.videoWidth || 512;
   const vh = v.videoHeight || 512;
 
   for (let i = 0; i < count; i++) {
-    const t = startSec + (i / fps);
+    const t = Math.min(v.duration - 0.01, startSec + (i / fps));
     await seekVideo(v, t);
 
     ctx.fillStyle = '#090b13';
@@ -335,6 +355,7 @@ async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
     }
 
     frames.push(ctx.getImageData(0, 0, size, size).data);
+    pipThumbs.push(capturePipThumb(sampleCanvas));
 
     if (i === 0) {
       const tCtx = videoThumbCanvas.getContext('2d');
@@ -347,7 +368,7 @@ async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
     solvePct.textContent = `${pct}%`;
   }
 
-  return frames;
+  return { frames, pipThumbs };
 }
 
 // Chained Video Solver Orchestration
@@ -360,13 +381,14 @@ async function processVideo() {
   state.jobId++;
   const currentJob = state.jobId;
   state.isSolving = true;
+  updateFrameEstimateUI();
 
   solveOverlay.hidden = false;
   solveStage.textContent = 'Extracting video frames…';
   solveProgressFill.style.width = '2%';
   solvePct.textContent = '2%';
 
-  const frames = await extractVideoFrames(
+  const { frames, pipThumbs } = await extractVideoFrames(
     state.size,
     state.fps,
     state.startSec,
@@ -380,13 +402,14 @@ async function processVideo() {
     return;
   }
 
-  // Keep copies for PiP comparison, transfer copies to worker
-  state.originalFrames = frames.map((f) => new Uint8ClampedArray(f));
+  // Keep only Frame 0 at full resolution + lightweight 64x64 PiP thumbs
+  state.frame0Rgba = new Uint8ClampedArray(frames[0]);
+  state.pipThumbs = pipThumbs;
   state.perms = new Array(frames.length);
   state.totalFrames = frames.length;
 
   // Initialize GPU renderer once with Frame 0's exact pixels!
-  renderer.initVideoSource(state.size, state.originalFrames[0]);
+  renderer.initVideoSource(state.size, state.frame0Rgba);
   drawOriginalPiP(0);
 
   const worker = new Worker('./src/videoSolverWorker.js');
@@ -522,15 +545,17 @@ async function handleVideoFile(file) {
   videoLabel.textContent = file.name.replace(/\.[^.]+$/, '');
   videoMetaHint.textContent = `${hiddenVideo.videoWidth}×${hiddenVideo.videoHeight} • ${state.videoDuration.toFixed(1)}s`;
 
-  const maxClip = Math.min(10, Math.max(1, Math.floor(state.videoDuration * 2) / 2));
-  durationSlider.max = String(Math.max(1, maxClip));
-  if (state.durationSec > state.videoDuration) {
-    state.durationSec = Math.max(0.5, Number(state.videoDuration.toFixed(1)));
-    durationSlider.value = String(state.durationSec);
-    durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
-  }
+  // Support the entire full length of the uploaded video!
+  const fullDur = Math.max(0.5, Math.ceil(state.videoDuration * 2) / 2);
+  durationSlider.max = String(fullDur);
+  durationSlider.step = state.videoDuration > 30 ? '1' : '0.5';
+  state.durationSec = Number(state.videoDuration.toFixed(1));
+  durationSlider.value = String(Math.min(fullDur, state.durationSec));
+  durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
   state.startSec = 0;
   startSecInput.value = '0';
+  startSecInput.max = String(Math.max(0, Number((state.videoDuration - 0.5).toFixed(1))));
+  updateFrameEstimateUI();
 
   processVideo();
 }
@@ -571,6 +596,8 @@ demoSelect.addEventListener('change', () => {
 // Controls Listeners
 fpsSlider.addEventListener('input', () => {
   fpsValue.textContent = `${fpsSlider.value} fps`;
+  state.fps = parseInt(fpsSlider.value, 10);
+  updateFrameEstimateUI();
 });
 fpsSlider.addEventListener('change', () => {
   state.fps = parseInt(fpsSlider.value, 10);
@@ -579,14 +606,44 @@ fpsSlider.addEventListener('change', () => {
 
 startSecInput.addEventListener('change', () => {
   state.startSec = Math.max(0, parseFloat(startSecInput.value) || 0);
+  if (state.sourceMode === 'file') {
+    const remaining = Math.max(0.5, state.videoDuration - state.startSec);
+    durationSlider.max = String(Math.ceil(remaining * 2) / 2);
+    if (state.durationSec > remaining) {
+      state.durationSec = Number(remaining.toFixed(1));
+      durationSlider.value = String(state.durationSec);
+      durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
+    }
+  }
+  updateFrameEstimateUI();
   processVideo();
 });
 
 durationSlider.addEventListener('input', () => {
-  durationValue.textContent = `${parseFloat(durationSlider.value).toFixed(1)}s`;
+  state.durationSec = parseFloat(durationSlider.value);
+  durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
+  updateFrameEstimateUI();
 });
 durationSlider.addEventListener('change', () => {
   state.durationSec = parseFloat(durationSlider.value);
+  processVideo();
+});
+
+btnFullLength.addEventListener('click', () => {
+  if (state.sourceMode === 'file') {
+    state.startSec = 0;
+    startSecInput.value = '0';
+    state.durationSec = Number(state.videoDuration.toFixed(1));
+    const fullDur = Math.max(0.5, Math.ceil(state.videoDuration * 2) / 2);
+    durationSlider.max = String(fullDur);
+    durationSlider.value = String(Math.min(fullDur, state.durationSec));
+    durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
+  } else {
+    state.durationSec = parseFloat(durationSlider.max);
+    durationSlider.value = String(state.durationSec);
+    durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
+  }
+  updateFrameEstimateUI();
   processVideo();
 });
 
@@ -736,7 +793,7 @@ btnStartGifExport.addEventListener('click', async () => {
   await new Promise((r) => requestAnimationFrame(r));
 
   const clipDuration = (state.totalFrames - 1) / (state.fps * state.speed);
-  const outCount = Math.max(8, Math.min(140, Math.round(clipDuration * outFps)));
+  const outCount = Math.max(8, Math.round(clipDuration * outFps));
   const delayCs = Math.max(2, Math.round(100 / outFps));
 
   const capCanvas = document.createElement('canvas');
