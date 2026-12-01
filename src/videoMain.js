@@ -1,0 +1,913 @@
+import { MorphRenderer } from './renderer.js';
+
+const INTERP_STYLES = [
+  {
+    id: 'smooth',
+    name: 'Smooth Eased Shift',
+    badge: 'Clean',
+    description: 'Silky cubic-eased pixel shifts between consecutive keyframes.',
+  },
+  {
+    id: 'fluid',
+    name: 'Fluid Curl Flow',
+    badge: 'Liquid',
+    description: 'Adds a gentle divergence-free curl swirl as pixels flow between frames.',
+  },
+  {
+    id: 'voronoi',
+    name: 'Voronoi Cell Shift',
+    badge: 'JFA GPU',
+    description: 'Gap-free GPU Jump-Flood Voronoi tessellation morphing frame to frame.',
+  },
+  {
+    id: 'arc',
+    name: 'Curved Arc Flow',
+    badge: 'Curved',
+    description: 'Pixels sweep along subtle curved Bezier arcs between frames.',
+  },
+  {
+    id: 'depth3d',
+    name: '3D Depth Pop',
+    badge: 'Depth',
+    description: 'Fast-moving pixels lift subtly toward the camera in perspective 3D.',
+  },
+  {
+    id: 'linear',
+    name: 'Snappy Linear',
+    badge: 'Direct',
+    description: 'Constant-velocity linear interpolation between keyframes.',
+  },
+];
+
+// DOM Elements
+const canvas = document.getElementById('videoMorphCanvas');
+const canvasFrame = document.getElementById('canvasFrame');
+const pipFrame = document.getElementById('pipFrame');
+const pipCanvas = document.getElementById('pipCanvas');
+const pipCtx = pipCanvas.getContext('2d');
+const videoThumbCanvas = document.getElementById('videoThumbCanvas');
+const hiddenVideo = document.getElementById('hiddenVideo');
+
+const solveOverlay = document.getElementById('solveOverlay');
+const solveStage = document.getElementById('solveStage');
+const solveProgressFill = document.getElementById('solveProgressFill');
+const solvePct = document.getElementById('solvePct');
+const recordBadge = document.getElementById('recordBadge');
+
+const statPixels = document.getElementById('statPixels');
+const statFrames = document.getElementById('statFrames');
+const statTime = document.getElementById('statTime');
+const statError = document.getElementById('statError');
+
+const videoDropZone = document.getElementById('videoDropZone');
+const videoFileInput = document.getElementById('videoFileInput');
+const btnUploadVideo = document.getElementById('btnUploadVideo');
+const demoSelect = document.getElementById('demoSelect');
+const videoLabel = document.getElementById('videoLabel');
+const videoMetaHint = document.getElementById('videoMetaHint');
+
+const fpsSlider = document.getElementById('fpsSlider');
+const fpsValue = document.getElementById('fpsValue');
+const startSecInput = document.getElementById('startSecInput');
+const durationSlider = document.getElementById('durationSlider');
+const durationValue = document.getElementById('durationValue');
+const resolutionSelect = document.getElementById('resolutionSelect');
+const resolutionBadge = document.getElementById('resolutionBadge');
+const proximitySlider = document.getElementById('proximitySlider');
+const proximityValue = document.getElementById('proximityValue');
+const qualitySelect = document.getElementById('qualitySelect');
+const cropModeSelect = document.getElementById('cropModeSelect');
+const btnProcessVideo = document.getElementById('btnProcessVideo');
+
+const btnPlayPause = document.getElementById('btnPlayPause');
+const btnRestart = document.getElementById('btnRestart');
+const btnLoop = document.getElementById('btnLoop');
+const btnBoomerang = document.getElementById('btnBoomerang');
+const timelineSlider = document.getElementById('timelineSlider');
+const timelineFrameLabel = document.getElementById('timelineFrameLabel');
+const speedSlider = document.getElementById('speedSlider');
+const speedValue = document.getElementById('speedValue');
+
+const interpStyleList = document.getElementById('interpStyleList');
+const shapeSegmented = document.getElementById('shapeSegmented');
+const trailsToggle = document.getElementById('trailsToggle');
+const pipToggle = document.getElementById('pipToggle');
+
+const btnExportPng = document.getElementById('btnExportPng');
+const btnOpenGifModal = document.getElementById('btnOpenGifModal');
+const btnRecordVideo = document.getElementById('btnRecordVideo');
+
+const gifModal = document.getElementById('gifModal');
+const btnCloseGifModal = document.getElementById('btnCloseGifModal');
+const btnCancelGif = document.getElementById('btnCancelGif');
+const btnStartGifExport = document.getElementById('btnStartGifExport');
+const gifLoopSegmented = document.getElementById('gifLoopSegmented');
+const gifSizeSelect = document.getElementById('gifSizeSelect');
+const gifFpsSelect = document.getElementById('gifFpsSelect');
+
+const renderer = new MorphRenderer(canvas);
+
+const state = {
+  sourceMode: 'demo', // 'demo' | 'file'
+  demoId: 'solar',
+  videoUrl: null,
+  videoDuration: 3.0,
+
+  size: 128,
+  fps: 8,
+  startSec: 0,
+  durationSec: 3.0,
+  proximityWeight: 0.28,
+  quality: 'balanced',
+  cropMode: 'cover',
+
+  // Solved data
+  originalFrames: [],   // Array of Uint8ClampedArray (N x N RGBA) for PiP comparison
+  perms: [],            // Array of Int32Array (sourceIdx -> targetSlot) per keyframe
+  totalFrames: 0,
+  interpStyle: 'smooth',
+
+  // Playback
+  playhead: 0,          // continuous frame index in [0, totalFrames - 1]
+  direction: 1,
+  isPlaying: true,
+  loop: true,
+  boomerang: false,
+  speed: 1.0,
+
+  // Async state
+  worker: null,
+  jobId: 0,
+  isSolving: false,
+  isRecording: false,
+  isExportingGif: false,
+  gifLoopMode: 'forward',
+};
+
+// Offscreen PiP helper canvas
+const pipGridCanvas = document.createElement('canvas');
+const pipGridCtx = pipGridCanvas.getContext('2d');
+
+function drawOriginalPiP(frameIdx) {
+  if (!pipToggle.checked || !state.originalFrames[frameIdx]) return;
+  const size = state.size;
+  if (pipGridCanvas.width !== size) {
+    pipGridCanvas.width = size;
+    pipGridCanvas.height = size;
+  }
+  const imgData = new ImageData(state.originalFrames[frameIdx], size, size);
+  pipGridCtx.putImageData(imgData, 0, 0);
+  pipCtx.imageSmoothingEnabled = false;
+  pipCtx.drawImage(pipGridCanvas, 0, 0, pipCanvas.width, pipCanvas.height);
+}
+
+// Built-in Procedural Animated Demo Videos (so the page works immediately!)
+function renderDemoFrame(demoId, tNorm, size) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const a = tNorm * Math.PI * 2;
+
+  if (demoId === 'waves') {
+    const bg = ctx.createLinearGradient(0, 0, 0, size);
+    bg.addColorStop(0, '#0a0826');
+    bg.addColorStop(0.55, '#3b0a66');
+    bg.addColorStop(1, '#120524');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Moving glowing sun
+    const sx = size * (0.5 + Math.sin(a) * 0.24);
+    const sy = size * (0.34 + Math.cos(a) * 0.08);
+    const sun = ctx.createRadialGradient(sx, sy, size * 0.03, sx, sy, size * 0.28);
+    sun.addColorStop(0, '#fff7cc');
+    sun.addColorStop(0.45, '#ff6d00');
+    sun.addColorStop(1, 'rgba(255, 0, 128, 0)');
+    ctx.fillStyle = sun;
+    ctx.beginPath();
+    ctx.arc(sx, sy, size * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rolling neon wave ribbons
+    const cols = ['#ff006e', '#00f5d4', '#ffbe0b'];
+    for (let w = 0; w < 3; w++) {
+      ctx.fillStyle = cols[w];
+      ctx.beginPath();
+      ctx.moveTo(0, size);
+      for (let x = 0; x <= size; x += Math.max(2, size / 32)) {
+        const y = size * (0.55 + w * 0.12) + Math.sin((x / size) * 8 + a * (w + 1) + w) * size * 0.08;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(size, size);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (demoId === 'bouncer') {
+    ctx.fillStyle = '#0e1120';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle backdrop grid
+    ctx.fillStyle = '#1b223c';
+    for (let i = 0; i < 6; i++) {
+      ctx.fillRect((i / 6) * size, 0, size * 0.02, size);
+      ctx.fillRect(0, (i / 6) * size, size, size * 0.02);
+    }
+
+    // 4 vibrant bouncing spheres
+    const balls = [
+      { col: '#ff006e', r: 0.14, fx: 1, fy: 2, ph: 0 },
+      { col: '#00f5d4', r: 0.12, fx: 2, fy: 1, ph: 1.4 },
+      { col: '#ffbe0b', r: 0.13, fx: 1, fy: 1, ph: 2.8 },
+      { col: '#8338ec', r: 0.11, fx: 2, fy: 2, ph: 4.1 },
+    ];
+    for (const b of balls) {
+      const bx = size * (0.5 + Math.sin(a * b.fx + b.ph) * 0.3);
+      const by = size * (0.5 + Math.cos(a * b.fy + b.ph) * 0.3);
+      ctx.fillStyle = b.col;
+      ctx.beginPath();
+      ctx.arc(bx, by, size * b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // 'solar' — Orbiting Solar System (vivid colors conserved nicely!)
+    const bg = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.04, size * 0.5, size * 0.5, size * 0.72);
+    bg.addColorStop(0, '#1e1645');
+    bg.addColorStop(0.55, '#0b0e24');
+    bg.addColorStop(1, '#040610');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Central glowing star
+    const sun = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.02, size * 0.5, size * 0.5, size * 0.18);
+    sun.addColorStop(0, '#fff9db');
+    sun.addColorStop(0.55, '#ffbe0b');
+    sun.addColorStop(1, '#fb5607');
+    ctx.fillStyle = sun;
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Orbiting planets
+    const planets = [
+      { dist: 0.24, r: 0.055, speed: 2, offset: 0, col: '#00f5d4' },
+      { dist: 0.34, r: 0.075, speed: 1, offset: 2.1, col: '#ff006e' },
+      { dist: 0.41, r: 0.06, speed: -1, offset: 4.2, col: '#3a86ff' },
+    ];
+    for (const p of planets) {
+      const px = size * (0.5 + Math.cos(a * p.speed + p.offset) * p.dist);
+      const py = size * (0.5 + Math.sin(a * p.speed + p.offset) * p.dist);
+      ctx.fillStyle = p.col;
+      ctx.beginPath();
+      ctx.arc(px, py, size * p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  return ctx.getImageData(0, 0, size, size).data;
+}
+
+// Extract frames from uploaded <video> at exact user-specified FPS
+function seekVideo(video, timeSec) {
+  return new Promise((resolve) => {
+    const clamped = Math.max(0, Math.min(Math.max(0, video.duration - 0.02), timeSec));
+    if (Math.abs(video.currentTime - clamped) < 0.005) {
+      resolve();
+      return;
+    }
+    const onSeeked = () => {
+      video.removeEventListener('seeked', onSeeked);
+      resolve();
+    };
+    video.addEventListener('seeked', onSeeked, { once: true });
+    video.currentTime = clamped;
+  });
+}
+
+async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
+  const frames = [];
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = size;
+  sampleCanvas.height = size;
+  const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (state.sourceMode === 'demo') {
+    const count = Math.max(4, Math.min(180, Math.round(durationSec * fps)));
+    for (let i = 0; i < count; i++) {
+      frames.push(renderDemoFrame(state.demoId, i / count, size));
+    }
+    // Render thumb from frame 0
+    const tCtx = videoThumbCanvas.getContext('2d');
+    const tmp = document.createElement('canvas');
+    tmp.width = size; tmp.height = size;
+    tmp.getContext('2d').putImageData(new ImageData(frames[0], size, size), 0, 0);
+    tCtx.drawImage(tmp, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+    return frames;
+  }
+
+  // Real uploaded video extraction
+  const v = hiddenVideo;
+  const maxDur = Math.max(0.2, v.duration - startSec);
+  const actualDur = Math.min(durationSec, maxDur);
+  const count = Math.max(2, Math.min(200, Math.round(actualDur * fps) + 1));
+
+  const vw = v.videoWidth || 512;
+  const vh = v.videoHeight || 512;
+
+  for (let i = 0; i < count; i++) {
+    const t = startSec + (i / fps);
+    await seekVideo(v, t);
+
+    ctx.fillStyle = '#090b13';
+    ctx.fillRect(0, 0, size, size);
+
+    if (cropMode === 'stretch') {
+      ctx.drawImage(v, 0, 0, vw, vh, 0, 0, size, size);
+    } else if (cropMode === 'contain') {
+      const scale = Math.min(size / vw, size / vh);
+      const dw = vw * scale, dh = vh * scale;
+      ctx.drawImage(v, 0, 0, vw, vh, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
+    } else {
+      const side = Math.min(vw, vh);
+      ctx.drawImage(v, (vw - side) * 0.5, (vh - side) * 0.5, side, side, 0, 0, size, size);
+    }
+
+    frames.push(ctx.getImageData(0, 0, size, size).data);
+
+    if (i === 0) {
+      const tCtx = videoThumbCanvas.getContext('2d');
+      tCtx.drawImage(sampleCanvas, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+    }
+
+    const pct = Math.round(((i + 1) / count) * 18);
+    solveStage.textContent = `Extracting frame ${i + 1} / ${count}…`;
+    solveProgressFill.style.width = `${pct}%`;
+    solvePct.textContent = `${pct}%`;
+  }
+
+  return frames;
+}
+
+// Chained Video Solver Orchestration
+async function processVideo() {
+  if (state.worker) {
+    state.worker.terminate();
+    state.worker = null;
+  }
+
+  state.jobId++;
+  const currentJob = state.jobId;
+  state.isSolving = true;
+
+  solveOverlay.hidden = false;
+  solveStage.textContent = 'Extracting video frames…';
+  solveProgressFill.style.width = '2%';
+  solvePct.textContent = '2%';
+
+  const frames = await extractVideoFrames(
+    state.size,
+    state.fps,
+    state.startSec,
+    state.durationSec,
+    state.cropMode
+  );
+
+  if (currentJob !== state.jobId || frames.length < 2) {
+    state.isSolving = false;
+    solveOverlay.hidden = true;
+    return;
+  }
+
+  // Keep copies for PiP comparison, transfer copies to worker
+  state.originalFrames = frames.map((f) => new Uint8ClampedArray(f));
+  state.perms = new Array(frames.length);
+  state.totalFrames = frames.length;
+
+  // Initialize GPU renderer once with Frame 0's exact pixels!
+  renderer.initVideoSource(state.size, state.originalFrames[0]);
+  drawOriginalPiP(0);
+
+  const worker = new Worker('./src/videoSolverWorker.js');
+  state.worker = worker;
+
+  let errSum = 0;
+  let errCount = 0;
+
+  worker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (msg.jobId !== currentJob) return;
+
+    if (msg.type === 'frame') {
+      state.perms[msg.frameIndex] = msg.sourceToTarget;
+      if (msg.frameIndex > 0) {
+        errSum += msg.avgError;
+        errCount++;
+      }
+
+      // Live preview each solved frame as it completes!
+      renderer.renderVideoInterpolated(
+        msg.sourceToTarget,
+        msg.sourceToTarget,
+        0,
+        state.interpStyle
+      );
+      drawOriginalPiP(msg.frameIndex);
+
+      const pct = Math.round(18 + ((msg.frameIndex + 1) / msg.totalFrames) * 82);
+      solveStage.textContent = `Solving frame ${msg.frameIndex + 1} / ${msg.totalFrames}…`;
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+    } else if (msg.type === 'done') {
+      state.isSolving = false;
+      solveOverlay.hidden = true;
+
+      statPixels.textContent = `${(state.size * state.size).toLocaleString()} px`;
+      statFrames.textContent = `${state.totalFrames} frames @ ${state.fps} fps`;
+      statTime.textContent = `${(msg.elapsedMs / 1000).toFixed(1)}s`;
+      statError.textContent = `ΔRGB ${errCount ? (errSum / errCount).toFixed(1) : '0.0'}`;
+
+      state.playhead = 0;
+      state.direction = 1;
+      setPlaying(true);
+      syncTimelineUI();
+    }
+  };
+
+  worker.onerror = (err) => {
+    console.error('Video solver error:', err);
+    state.isSolving = false;
+    solveOverlay.hidden = true;
+  };
+
+  const transferables = frames.map((f) => f.buffer);
+  worker.postMessage(
+    {
+      jobId: currentJob,
+      size: state.size,
+      framesRgba: frames,
+      proximityWeight: state.proximityWeight,
+      quality: state.quality,
+    },
+    transferables
+  );
+}
+
+// UI Helpers
+function initInterpCards() {
+  interpStyleList.innerHTML = '';
+  for (const m of INTERP_STYLES) {
+    const btn = document.createElement('button');
+    btn.className = `mode-card${m.id === state.interpStyle ? ' active' : ''}`;
+    btn.dataset.style = m.id;
+    btn.innerHTML = `
+      <div class="mode-card-top">
+        <span class="mode-name">${m.name}</span>
+        <span class="mode-badge">${m.badge}</span>
+      </div>
+      <div class="mode-desc">${m.description}</div>
+    `;
+    btn.addEventListener('click', () => {
+      state.interpStyle = m.id;
+      for (const el of interpStyleList.querySelectorAll('.mode-card')) {
+        el.classList.toggle('active', el.dataset.style === m.id);
+      }
+      renderCurrentPlayhead();
+    });
+    interpStyleList.appendChild(btn);
+  }
+}
+
+function setPlaying(playing) {
+  state.isPlaying = playing;
+  btnPlayPause.textContent = playing ? '⏸' : '▶';
+}
+
+function syncTimelineUI() {
+  if (state.totalFrames < 2) return;
+  const maxIdx = state.totalFrames - 1;
+  timelineSlider.value = String(Math.round((state.playhead / maxIdx) * 1000));
+  timelineFrameLabel.textContent = `${Math.floor(state.playhead) + 1}/${state.totalFrames}`;
+}
+
+function renderCurrentPlayhead() {
+  if (state.totalFrames < 2 || !state.perms[0]) return;
+  const maxIdx = state.totalFrames - 1;
+  const clamped = Math.max(0, Math.min(maxIdx, state.playhead));
+  const idxA = Math.min(maxIdx - 1, Math.floor(clamped));
+  const idxB = Math.min(maxIdx, idxA + 1);
+  const frac = clamped - idxA;
+
+  if (state.perms[idxA] && state.perms[idxB]) {
+    renderer.renderVideoInterpolated(state.perms[idxA], state.perms[idxB], frac, state.interpStyle);
+    drawOriginalPiP(frac < 0.5 ? idxA : idxB);
+  }
+}
+
+// Video File Upload
+async function handleVideoFile(file) {
+  if (!file || !file.type.startsWith('video/')) return;
+  if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+  state.videoUrl = URL.createObjectURL(file);
+  hiddenVideo.src = state.videoUrl;
+
+  await new Promise((resolve, reject) => {
+    hiddenVideo.onloadedmetadata = () => resolve();
+    hiddenVideo.onerror = () => reject(new Error('Could not load video'));
+  });
+
+  state.sourceMode = 'file';
+  state.videoDuration = hiddenVideo.duration || 3.0;
+  videoLabel.textContent = file.name.replace(/\.[^.]+$/, '');
+  videoMetaHint.textContent = `${hiddenVideo.videoWidth}×${hiddenVideo.videoHeight} • ${state.videoDuration.toFixed(1)}s`;
+
+  const maxClip = Math.min(10, Math.max(1, Math.floor(state.videoDuration * 2) / 2));
+  durationSlider.max = String(Math.max(1, maxClip));
+  if (state.durationSec > state.videoDuration) {
+    state.durationSec = Math.max(0.5, Number(state.videoDuration.toFixed(1)));
+    durationSlider.value = String(state.durationSec);
+    durationValue.textContent = `${state.durationSec.toFixed(1)}s`;
+  }
+  state.startSec = 0;
+  startSecInput.value = '0';
+
+  processVideo();
+}
+
+btnUploadVideo.addEventListener('click', (e) => {
+  e.stopPropagation();
+  videoFileInput.click();
+});
+videoDropZone.addEventListener('click', () => videoFileInput.click());
+videoFileInput.addEventListener('change', () => {
+  if (videoFileInput.files && videoFileInput.files[0]) {
+    handleVideoFile(videoFileInput.files[0]);
+    videoFileInput.value = '';
+  }
+});
+videoDropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  videoDropZone.classList.add('dragover');
+});
+videoDropZone.addEventListener('dragleave', () => videoDropZone.classList.remove('dragover'));
+videoDropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  videoDropZone.classList.remove('dragover');
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+    handleVideoFile(e.dataTransfer.files[0]);
+  }
+});
+
+demoSelect.addEventListener('click', (e) => e.stopPropagation());
+demoSelect.addEventListener('change', () => {
+  state.sourceMode = 'demo';
+  state.demoId = demoSelect.value;
+  videoLabel.textContent = demoSelect.options[demoSelect.selectedIndex].textContent;
+  videoMetaHint.textContent = 'Built-in procedural demo';
+  processVideo();
+});
+
+// Controls Listeners
+fpsSlider.addEventListener('input', () => {
+  fpsValue.textContent = `${fpsSlider.value} fps`;
+});
+fpsSlider.addEventListener('change', () => {
+  state.fps = parseInt(fpsSlider.value, 10);
+  processVideo();
+});
+
+startSecInput.addEventListener('change', () => {
+  state.startSec = Math.max(0, parseFloat(startSecInput.value) || 0);
+  processVideo();
+});
+
+durationSlider.addEventListener('input', () => {
+  durationValue.textContent = `${parseFloat(durationSlider.value).toFixed(1)}s`;
+});
+durationSlider.addEventListener('change', () => {
+  state.durationSec = parseFloat(durationSlider.value);
+  processVideo();
+});
+
+resolutionSelect.addEventListener('change', () => {
+  state.size = parseInt(resolutionSelect.value, 10);
+  resolutionBadge.textContent = `${state.size} × ${state.size}`;
+  processVideo();
+});
+
+proximitySlider.addEventListener('input', () => {
+  proximityValue.textContent = `${proximitySlider.value}%`;
+});
+proximitySlider.addEventListener('change', () => {
+  state.proximityWeight = parseInt(proximitySlider.value, 10) / 100;
+  processVideo();
+});
+
+qualitySelect.addEventListener('change', () => {
+  state.quality = qualitySelect.value;
+  processVideo();
+});
+
+cropModeSelect.addEventListener('change', () => {
+  state.cropMode = cropModeSelect.value;
+  processVideo();
+});
+
+btnProcessVideo.addEventListener('click', processVideo);
+
+// Transport Controls
+btnPlayPause.addEventListener('click', () => {
+  if (state.totalFrames < 2) return;
+  setPlaying(!state.isPlaying);
+});
+
+btnRestart.addEventListener('click', () => {
+  state.playhead = 0;
+  state.direction = 1;
+  syncTimelineUI();
+  renderCurrentPlayhead();
+  setPlaying(true);
+});
+
+btnLoop.addEventListener('click', () => {
+  state.loop = !state.loop;
+  btnLoop.classList.toggle('active', state.loop);
+});
+
+btnBoomerang.addEventListener('click', () => {
+  state.boomerang = !state.boomerang;
+  btnBoomerang.classList.toggle('active', state.boomerang);
+});
+
+timelineSlider.addEventListener('input', () => {
+  if (state.totalFrames < 2) return;
+  const frac = parseInt(timelineSlider.value, 10) / 1000;
+  state.playhead = frac * (state.totalFrames - 1);
+  setPlaying(false);
+  syncTimelineUI();
+  renderCurrentPlayhead();
+});
+
+speedSlider.addEventListener('input', () => {
+  state.speed = parseInt(speedSlider.value, 10) / 100;
+  speedValue.textContent = `${state.speed.toFixed(1)}×`;
+});
+
+// Visual Controls
+shapeSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  renderer.shape = btn.dataset.shape;
+  for (const el of shapeSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  renderCurrentPlayhead();
+});
+
+trailsToggle.addEventListener('change', () => {
+  renderer.trails = trailsToggle.checked;
+  if (!renderer.trails) renderer.clearCanvas();
+});
+
+pipToggle.addEventListener('change', () => {
+  pipFrame.hidden = !pipToggle.checked;
+  if (pipToggle.checked) renderCurrentPlayhead();
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    btnPlayPause.click();
+  } else if (e.key === 'r' || e.key === 'R') {
+    btnRestart.click();
+  }
+});
+
+// Export PNG
+btnExportPng.addEventListener('click', () => {
+  if (state.totalFrames < 2) return;
+  renderCurrentPlayhead();
+  const a = document.createElement('a');
+  a.download = `video-pixelshift-f${Math.floor(state.playhead) + 1}.png`;
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+});
+
+// Export Looping / Boomerang GIF (reusing src/gifWorker.js!)
+btnOpenGifModal.addEventListener('click', () => {
+  if (state.totalFrames < 2 || state.isSolving || state.isExportingGif) return;
+  gifModal.hidden = false;
+});
+btnCloseGifModal.addEventListener('click', () => (gifModal.hidden = true));
+btnCancelGif.addEventListener('click', () => (gifModal.hidden = true));
+gifModal.addEventListener('click', (e) => {
+  if (e.target === gifModal) gifModal.hidden = true;
+});
+
+gifLoopSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  state.gifLoopMode = btn.dataset.loop;
+  for (const el of gifLoopSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+});
+
+btnStartGifExport.addEventListener('click', async () => {
+  if (state.totalFrames < 2 || state.isExportingGif) return;
+  gifModal.hidden = true;
+
+  const gifSize = parseInt(gifSizeSelect.value, 10);
+  const outFps = parseInt(gifFpsSelect.value, 10);
+  const isBoomerang = state.gifLoopMode === 'boomerang';
+  const wasPlaying = state.isPlaying;
+  const savedPlayhead = state.playhead;
+
+  state.isExportingGif = true;
+  setPlaying(false);
+  btnOpenGifModal.disabled = true;
+
+  solveOverlay.hidden = false;
+  solveStage.textContent = 'Capturing interpolated video frames…';
+  solveProgressFill.style.width = '2%';
+  solvePct.textContent = '2%';
+  await new Promise((r) => requestAnimationFrame(r));
+
+  const clipDuration = (state.totalFrames - 1) / (state.fps * state.speed);
+  const outCount = Math.max(8, Math.min(140, Math.round(clipDuration * outFps)));
+  const delayCs = Math.max(2, Math.round(100 / outFps));
+
+  const capCanvas = document.createElement('canvas');
+  capCanvas.width = gifSize;
+  capCanvas.height = gifSize;
+  const capCtx = capCanvas.getContext('2d', { willReadFrequently: true });
+  capCtx.imageSmoothingEnabled = true;
+  capCtx.imageSmoothingQuality = 'high';
+
+  const uniqueFrames = [];
+  for (let i = 0; i <= outCount; i++) {
+    state.playhead = (i / outCount) * (state.totalFrames - 1);
+    renderCurrentPlayhead();
+    capCtx.drawImage(canvas, 0, 0, gifSize, gifSize);
+    uniqueFrames.push(capCtx.getImageData(0, 0, gifSize, gifSize).data);
+
+    if (i % 4 === 0 || i === outCount) {
+      const pct = Math.round((i / outCount) * 20);
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  const frameOrder = [];
+  const delaysCs = [];
+  for (let i = 0; i <= outCount; i++) {
+    frameOrder.push(i);
+    delaysCs.push(delayCs);
+  }
+  if (isBoomerang) {
+    for (let i = outCount - 1; i >= 1; i--) {
+      frameOrder.push(i);
+      delaysCs.push(delayCs);
+    }
+  }
+
+  const gifWorker = new Worker('./src/gifWorker.js');
+  const transferables = uniqueFrames.map((f) => f.buffer);
+
+  gifWorker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (msg.type === 'progress') {
+      const pct = Math.round(20 + msg.progress * 80);
+      solveStage.textContent = msg.stage;
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+    } else if (msg.type === 'done') {
+      gifWorker.terminate();
+      state.isExportingGif = false;
+      btnOpenGifModal.disabled = false;
+      solveOverlay.hidden = true;
+
+      const blob = new Blob([msg.gifBytes], { type: 'image/gif' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `video-pixelshift-${isBoomerang ? 'boomerang' : 'loop'}.gif`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      state.playhead = savedPlayhead;
+      renderCurrentPlayhead();
+      setPlaying(wasPlaying);
+    }
+  };
+
+  gifWorker.postMessage(
+    { width: gifSize, height: gifSize, frames: uniqueFrames, frameOrder, delaysCs },
+    transferables
+  );
+});
+
+// Record WebM Video
+btnRecordVideo.addEventListener('click', () => {
+  if (state.totalFrames < 2 || state.isRecording || state.isSolving) return;
+  if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
+    alert('WebM recording is not supported in this browser.');
+    return;
+  }
+
+  const stream = canvas.captureStream(60);
+  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) =>
+    MediaRecorder.isTypeSupported(m)
+  );
+  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6000000 } : undefined);
+  const chunks = [];
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+  recorder.onstop = () => {
+    state.isRecording = false;
+    recordBadge.hidden = true;
+    btnRecordVideo.disabled = false;
+    const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `video-pixelshift-${state.fps}fps.webm`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  state.isRecording = true;
+  recordBadge.hidden = false;
+  btnRecordVideo.disabled = true;
+  state.playhead = 0;
+  state.direction = 1;
+  setPlaying(true);
+  recorder.start();
+
+  const watcher = setInterval(() => {
+    if (!state.isRecording) {
+      clearInterval(watcher);
+      return;
+    }
+    if (state.playhead >= state.totalFrames - 1.02) {
+      clearInterval(watcher);
+      setTimeout(() => recorder.stop(), 120);
+    }
+  }, 50);
+});
+
+// Responsive canvas sizing
+function syncCanvasSize() {
+  const rect = canvasFrame.getBoundingClientRect();
+  if (rect.width > 0) {
+    renderer.resize(rect.width);
+    renderCurrentPlayhead();
+  }
+}
+window.addEventListener('resize', syncCanvasSize);
+
+// Main 60fps Sub-Frame Interpolation Loop
+let lastTime = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  if (state.totalFrames >= 2 && !state.isSolving && !state.isExportingGif && state.isPlaying) {
+    const maxIdx = state.totalFrames - 1;
+    state.playhead += dt * state.fps * state.speed * state.direction;
+
+    if (state.playhead >= maxIdx) {
+      if (state.isRecording) {
+        state.playhead = maxIdx;
+      } else if (state.boomerang) {
+        state.playhead = maxIdx;
+        state.direction = -1;
+      } else if (state.loop) {
+        state.playhead = 0;
+      } else {
+        state.playhead = maxIdx;
+        setPlaying(false);
+      }
+    } else if (state.playhead <= 0) {
+      state.playhead = 0;
+      if (state.boomerang && state.loop) {
+        state.direction = 1;
+      } else if (!state.loop) {
+        setPlaying(false);
+      }
+    }
+
+    renderCurrentPlayhead();
+    syncTimelineUI();
+  }
+
+  requestAnimationFrame(tick);
+}
+
+// Boot
+initInterpCards();
+syncCanvasSize();
+processVideo();
+requestAnimationFrame(tick);

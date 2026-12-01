@@ -1936,4 +1936,122 @@ export class MorphRenderer {
       }
     }
   }
+
+  /**
+   * Initializes GPU buffers once for a multi-frame video where EVERY frame
+   * uses the exact pixel colors from Frame 0 (`frame0Rgba`).
+   */
+  initVideoSource(size, frame0Rgba) {
+    this.size = size;
+    const count = size * size;
+    this.count = count;
+    this.stationaryCount = 0;
+
+    this.resize(this.cssPixels);
+
+    this.srcRgb = new Float32Array(count * 3);
+    this.seeds = new Float32Array(count);
+    this.posBuf = new Float32Array(count * 2);
+    this.colBuf = new Float32Array(count * 3);
+    this.scaleBuf = new Float32Array(count);
+
+    const invN = 1 / size;
+    let rng = 135792468;
+    for (let s = 0; s < count; s++) {
+      const gx = s % size;
+      const gy = (s / size) | 0;
+      const i2 = s << 1;
+      this.posBuf[i2] = (gx + 0.5) * invN;
+      this.posBuf[i2 + 1] = (gy + 0.5) * invN;
+      this.scaleBuf[s] = 1.0;
+
+      const so = s << 2;
+      const c3 = s * 3;
+      this.srcRgb[c3] = frame0Rgba[so] / 255;
+      this.srcRgb[c3 + 1] = frame0Rgba[so + 1] / 255;
+      this.srcRgb[c3 + 2] = frame0Rgba[so + 2] / 255;
+
+      rng ^= rng << 13;
+      rng ^= rng >>> 17;
+      rng ^= rng << 5;
+      this.seeds[s] = (rng >>> 0) / 4294967296;
+    }
+
+    this._uploadInitialBuffers();
+  }
+
+  /**
+   * Renders a smooth sub-frame interpolation between two keyframe permutations
+   * `permA` and `permB` (both Int32Array mapping sourceIdx -> targetSlot) at `frac` in [0, 1].
+   */
+  renderVideoInterpolated(permA, permB, frac, style = 'smooth') {
+    if (!this.count || !permA || !permB) return;
+    const size = this.size;
+    const invN = 1 / size;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const seeds = this.seeds;
+
+    const f = clamp01(frac);
+    const u = style === 'linear' ? f : easeInOutCubic(f);
+    const env = Math.sin(Math.PI * f);
+
+    for (let s = 0; s < this.count; s++) {
+      const a = permA[s];
+      const b = permB[s];
+      const ax = ((a % size) + 0.5) * invN;
+      const ay = (((a / size) | 0) + 0.5) * invN;
+
+      const i2 = s << 1;
+      if (a === b || f <= 0.0001) {
+        pos[i2] = ax;
+        pos[i2 + 1] = ay;
+        scl[s] = 1.0;
+        continue;
+      }
+
+      const bx = ((b % size) + 0.5) * invN;
+      const by = (((b / size) | 0) + 0.5) * invN;
+      const dx = bx - ax;
+      const dy = by - ay;
+      let x = ax + dx * u;
+      let y = ay + dy * u;
+
+      if (style === 'arc') {
+        const bend = (seeds[s] - 0.5) * 0.45 * env;
+        x = clamp01(x - dy * bend);
+        y = clamp01(y + dx * bend);
+      } else if (style === 'fluid') {
+        const travel = Math.hypot(dx, dy);
+        const angle = (Math.sin(x * 10.0 + f * 3.0) + Math.cos(y * 10.0 - f * 2.5)) * Math.PI;
+        const amp = Math.min(0.035, travel * 0.32) * env;
+        x = clamp01(x + Math.cos(angle) * amp);
+        y = clamp01(y + Math.sin(angle) * amp);
+      } else if (style === 'depth3d') {
+        const travel = Math.hypot(dx, dy);
+        const z = env * (0.06 + travel * 0.35);
+        const persp = 1 / Math.max(0.45, 1 - z * 0.6);
+        x = 0.5 + (x - 0.5) * persp;
+        y = 0.5 + (y - 0.5) * persp;
+        scl[s] = 1.0 + (persp - 1.0) * 0.75;
+        pos[i2] = x;
+        pos[i2 + 1] = y;
+        continue;
+      }
+
+      pos[i2] = x;
+      pos[i2 + 1] = y;
+      scl[s] = 1.0 + 0.12 * env;
+    }
+
+    if (this.gl) {
+      // Pass `f` so Voronoi JFA / trails activate smoothly between keyframes
+      const prevMode = this.mode;
+      this.mode = style === 'voronoi' ? 'voronoi' : 'direct';
+      this._drawWebGL(f > 0.002 && f < 0.998 ? f : (this.shape === 'voronoi' || style === 'voronoi' ? 0.5 : 0), false);
+      this.mode = prevMode;
+    } else {
+      this._drawCanvas2D(f);
+    }
+  }
 }

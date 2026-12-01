@@ -93,6 +93,93 @@ html, body {
   color: var(--muted);
 }
 
+.page-nav {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-left: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+}
+
+.nav-link {
+  text-decoration: none;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 650;
+  padding: 5px 12px;
+  border-radius: 999px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.nav-link:hover {
+  color: var(--text);
+}
+
+.nav-link.active {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.45), rgba(34, 211, 238, 0.28));
+  color: #fff;
+}
+
+.num-input {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #101526;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  font-size: 0.8rem;
+  outline: none;
+}
+
+.num-input:focus {
+  border-color: var(--accent);
+}
+
+.pip-frame {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 112px;
+  height: 112px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  background: #0b0d14;
+  z-index: 6;
+}
+
+.pip-frame[hidden] {
+  display: none;
+}
+
+.pip-frame canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pip-label {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(7, 9, 16, 0.78);
+  color: #e2e8f0;
+}
+
+#videoThumbCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
