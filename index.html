@@ -175,17 +175,27 @@
 
       <!-- CENTER STAGE: Canvas & Playback Transport -->
       <section class="stage-column">
+        <div class="workspace-tabs" id="workspaceTabs">
+          <button class="tab-pill active" data-tab="morph">Morph Studio</button>
+          <button class="tab-pill" data-tab="draw">Live Draw Mode <span class="tab-badge">Obamify</span></button>
+        </div>
+
         <div class="canvas-frame" id="canvasFrame">
           <canvas id="morphCanvas" width="768" height="768"></canvas>
+          <canvas id="drawCanvas" width="768" height="768" hidden></canvas>
 
           <div class="solve-overlay" id="solveOverlay" hidden>
-            <div class="solve-card">
-              <div class="spinner"></div>
-              <div class="solve-stage" id="solveStage">Optimizing pixel swaps…</div>
-              <div class="progress-track">
-                <div class="progress-fill" id="solveProgressFill"></div>
+            <div class="solve-pill">
+              <div class="spinner spinner-sm"></div>
+              <div class="solve-pill-body">
+                <div class="solve-pill-top">
+                  <span class="solve-stage" id="solveStage">Optimizing pixel swaps…</span>
+                  <span class="solve-pct" id="solvePct">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="solveProgressFill"></div>
+                </div>
               </div>
-              <div class="solve-pct" id="solvePct">0%</div>
             </div>
           </div>
 
@@ -194,8 +204,8 @@
           </div>
         </div>
 
-        <!-- Playback Transport -->
-        <div class="transport-bar">
+        <!-- Playback Transport (Morph Studio) -->
+        <div class="transport-bar" id="morphTransport">
           <div class="transport-buttons">
             <button class="btn btn-icon btn-primary" id="btnPlayPause" title="Play / Pause (Space)">
               ▶
@@ -224,6 +234,32 @@
             <span class="value-badge" id="speedValue">1.0×</span>
           </div>
         </div>
+
+        <!-- Live Draw Mode Toolbar (Obamify Draw Mode) -->
+        <div class="draw-toolbar" id="drawToolbar" hidden>
+          <div class="draw-row">
+            <div class="swatch-strip" id="drawSwatches"></div>
+            <input type="color" id="drawColorPicker" value="#f48c36" title="Custom brush color" />
+            <div class="draw-slider-group">
+              <label for="drawBrushSlider">Brush</label>
+              <input type="range" id="drawBrushSlider" min="2" max="24" value="8" />
+            </div>
+            <div class="draw-slider-group">
+              <label for="drawPullSlider">Morph Pull</label>
+              <input type="range" id="drawPullSlider" min="0" max="100" value="60" />
+            </div>
+          </div>
+          <div class="draw-row draw-actions">
+            <button class="btn btn-sm btn-toggle active" id="btnDrawMorphToggle">Live Morph: ON</button>
+            <button class="btn btn-sm" id="btnDrawConfetti" title="Scatter target-palette pixels and watch them self-assemble">
+              Scatter Confetti
+            </button>
+            <button class="btn btn-sm" id="btnDrawClear">Clear</button>
+            <button class="btn btn-sm btn-primary" id="btnDrawToMorph" title="Use your live drawing as the Source image in Morph Studio">
+              Use as Source →
+            </button>
+          </div>
+        </div>
       </section>
 
       <!-- RIGHT SIDEBAR: Animation Modes & Visual Settings -->
@@ -243,10 +279,11 @@
 
           <div class="field">
             <label>Pixel Shape</label>
-            <div class="segmented" id="shapeSegmented">
+            <div class="segmented segmented-4" id="shapeSegmented">
               <button class="seg-btn active" data-shape="square">Pixels</button>
               <button class="seg-btn" data-shape="rounded">Tiles</button>
               <button class="seg-btn" data-shape="circle">Beads</button>
+              <button class="seg-btn" data-shape="voronoi">Voronoi</button>
             </div>
           </div>
 

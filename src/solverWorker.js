@@ -119,7 +119,7 @@ function buildLockedMask(src, dst, count, moveThreshold) {
  * Algorithm 1: Genetic / Coarse-to-Fine Pairwise Swapper (Obamify-inspired)
  * Highly optimized for up to 512x512 (262,144 pixels).
  */
-function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress) {
+function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview) {
   const count = size * size;
   const rng = createRng(42069 + size);
 
@@ -155,6 +155,7 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
   // High proximity importance shrinks the initial search radius so subtle mode focuses locally
   const startRadiusFrac = Math.max(0.12, 1.0 - Math.pow(proximityWeight, 1.4) * 0.85);
   const globalChanceBase = Math.max(0.02, 0.30 * (1 - proximityWeight * 0.92));
+  let lastPreviewTime = performance.now();
 
   for (let pass = 0; pass < totalPasses; pass++) {
     const progress = pass / totalPasses;
@@ -241,6 +242,11 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
 
     if (pass % 2 === 0 || pass === totalPasses - 1) {
       onProgress((pass + 1) / totalPasses, `Optimizing ${size}×${size} pixel swaps…`);
+      const now = performance.now();
+      if (onPreview && now - lastPreviewTime >= 160 && pass < totalPasses - 1) {
+        lastPreviewTime = now;
+        onPreview(invertPermutation(perm, count));
+      }
     }
   }
 
@@ -610,13 +616,17 @@ self.onmessage = (event) => {
     self.postMessage({ type: 'progress', jobId, progress, stage });
   };
 
+  const onPreview = (sourceToTarget) => {
+    self.postMessage({ type: 'preview', jobId, size, sourceToTarget }, [sourceToTarget.buffer]);
+  };
+
   let result;
   if (algorithm === 'sort') {
     result = solveLuminanceSort(size, src, dst, proximityWeight, moveThreshold, onProgress);
   } else if (algorithm === 'optimal') {
     result = solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, quality, onProgress);
   } else {
-    result = solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress);
+    result = solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview);
   }
 
   const { perm, snapshots } = result;

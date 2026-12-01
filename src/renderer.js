@@ -15,6 +15,12 @@ export const ANIMATION_MODES = [
     description: 'Obamify-style spring attraction with grid repulsion so moving pixels flow like liquid.',
   },
   {
+    id: 'voronoi',
+    name: 'Voronoi Cell Shift',
+    badge: 'JFA GPU',
+    description: 'Jump-Flood Voronoi mosaic where organic polygonal cells shear, stretch, and morph with zero gaps.',
+  },
+  {
     id: 'direct',
     name: 'Direct Flow',
     badge: 'Smooth',
@@ -123,6 +129,123 @@ uniform float u_fadeAlpha;
 out vec4 outColor;
 void main() {
   outColor = vec4(0.035, 0.043, 0.075, u_fadeAlpha);
+}
+`;
+
+// --- GPU Jump Flood Algorithm (JFA) Voronoi Shaders ---
+const JFA_SEED_VERT_SRC = `#version 300 es
+precision highp float;
+in vec2 a_pos;
+in vec3 a_color;
+out vec2 v_uv;
+out vec3 v_color;
+void main() {
+  v_uv = a_pos;
+  v_color = a_color;
+  // Flip Y so texture UV (0,0) = top-left matching canvas coords
+  gl_Position = vec4(a_pos.x * 2.0 - 1.0, a_pos.y * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = 1.0;
+}
+`;
+
+const JFA_SEED_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+in vec3 v_color;
+layout(location = 0) out vec4 outPos;
+layout(location = 1) out vec4 outCol;
+
+vec2 encode16(float v) {
+  float q = floor(clamp(v, 0.0, 1.0) * 65535.0 + 0.5);
+  float hi = floor(q / 256.0);
+  float lo = q - hi * 256.0;
+  return vec2(hi / 255.0, lo / 255.0);
+}
+
+void main() {
+  outPos = vec4(encode16(v_uv.x), encode16(v_uv.y));
+  outCol = vec4(v_color, 1.0);
+}
+`;
+
+const JFA_FLOOD_FRAG_SRC = `#version 300 es
+precision highp float;
+uniform sampler2D u_posTex;
+uniform sampler2D u_colTex;
+uniform float u_jfaSize;
+uniform float u_step;
+
+layout(location = 0) out vec4 outPos;
+layout(location = 1) out vec4 outCol;
+
+float decode16(vec2 rg) {
+  float hi = floor(rg.x * 255.0 + 0.5);
+  float lo = floor(rg.y * 255.0 + 0.5);
+  return (hi * 256.0 + lo) / 65535.0;
+}
+
+void main() {
+  vec2 frag = gl_FragCoord.xy;
+  vec2 uv = frag / u_jfaSize;
+
+  float bestDist = 1e9;
+  vec4 bestPos = vec4(0.0);
+  vec4 bestCol = vec4(0.0);
+
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 samplePx = frag + vec2(float(dx), float(dy)) * u_step;
+      if (samplePx.x < 0.0 || samplePx.y < 0.0 || samplePx.x >= u_jfaSize || samplePx.y >= u_jfaSize) {
+        continue;
+      }
+      vec2 suv = samplePx / u_jfaSize;
+      vec4 c = texture(u_colTex, suv);
+      if (c.a > 0.5) {
+        vec4 p = texture(u_posTex, suv);
+        vec2 seedUv = vec2(decode16(p.rg), decode16(p.ba));
+        vec2 diff = seedUv - uv;
+        float d2 = dot(diff, diff);
+        if (d2 < bestDist) {
+          bestDist = d2;
+          bestPos = p;
+          bestCol = c;
+        }
+      }
+    }
+  }
+
+  outPos = bestPos;
+  outCol = bestCol;
+}
+`;
+
+const JFA_SHADE_FRAG_SRC = `#version 300 es
+precision highp float;
+uniform sampler2D u_posTex;
+uniform sampler2D u_colTex;
+uniform float u_canvasSize;
+uniform float u_jfaSize;
+uniform float u_edgeStrength;
+
+out vec4 outColor;
+
+void main() {
+  // Flip Y so top of image (a_pos.y = 0) renders at top of canvas
+  vec2 uv = vec2(gl_FragCoord.x / u_canvasSize, 1.0 - gl_FragCoord.y / u_canvasSize);
+  vec4 col = texture(u_colTex, uv);
+  vec3 rgb = col.a > 0.5 ? col.rgb : vec3(0.035, 0.043, 0.075);
+
+  if (u_edgeStrength > 0.001 && col.a > 0.5) {
+    float texel = 1.0 / u_jfaSize;
+    vec4 p0 = texture(u_posTex, uv);
+    vec4 px = texture(u_posTex, clamp(uv + vec2(texel, 0.0), 0.0, 1.0));
+    vec4 py = texture(u_posTex, clamp(uv + vec2(0.0, texel), 0.0, 1.0));
+    float diff = step(0.002, length(p0 - px) + length(p0 - py));
+    // Subtle crystalline dark-edge bevel on Voronoi polygon boundaries
+    rgb *= (1.0 - diff * u_edgeStrength * 0.14);
+  }
+
+  outColor = vec4(rgb, 1.0);
 }
 `;
 
@@ -242,10 +365,71 @@ export class MorphRenderer {
     this.uShape = gl.getUniformLocation(this.program, 'u_shape');
     this.uFadeAlpha = gl.getUniformLocation(this.fadeProgram, 'u_fadeAlpha');
 
+    this._initJFA();
+
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.clearColor(0.035, 0.043, 0.075, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
+  _createNearestTex(gl, size) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  _initJFA() {
+    const gl = this.gl;
+    this.jfaSize = 512;
+
+    this.jfaSeedProgram = this._createProgram(gl, JFA_SEED_VERT_SRC, JFA_SEED_FRAG_SRC);
+    this.jfaFloodProgram = this._createProgram(gl, FADE_VERT_SRC, JFA_FLOOD_FRAG_SRC);
+    this.jfaShadeProgram = this._createProgram(gl, FADE_VERT_SRC, JFA_SHADE_FRAG_SRC);
+
+    // VAO for JFA seed pass (shares glPosBuf and glColBuf)
+    this.jfaSeedVao = gl.createVertexArray();
+    gl.bindVertexArray(this.jfaSeedVao);
+    const seedPosLoc = gl.getAttribLocation(this.jfaSeedProgram, 'a_pos');
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glPosBuf);
+    gl.enableVertexAttribArray(seedPosLoc);
+    gl.vertexAttribPointer(seedPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const seedColLoc = gl.getAttribLocation(this.jfaSeedProgram, 'a_color');
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glColBuf);
+    gl.enableVertexAttribArray(seedColLoc);
+    gl.vertexAttribPointer(seedColLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    // Ping-pong MRT framebuffers: [0] and [1], each with posTex (att0) + colTex (att1)
+    this.jfaPosTex = [this._createNearestTex(gl, this.jfaSize), this._createNearestTex(gl, this.jfaSize)];
+    this.jfaColTex = [this._createNearestTex(gl, this.jfaSize), this._createNearestTex(gl, this.jfaSize)];
+    this.jfaFbo = [gl.createFramebuffer(), gl.createFramebuffer()];
+
+    for (let i = 0; i < 2; i++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.jfaFbo[i]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.jfaPosTex[i], 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.jfaColTex[i], 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // Uniform locations
+    this.uJfaFloodPos = gl.getUniformLocation(this.jfaFloodProgram, 'u_posTex');
+    this.uJfaFloodCol = gl.getUniformLocation(this.jfaFloodProgram, 'u_colTex');
+    this.uJfaFloodSize = gl.getUniformLocation(this.jfaFloodProgram, 'u_jfaSize');
+    this.uJfaFloodStep = gl.getUniformLocation(this.jfaFloodProgram, 'u_step');
+
+    this.uJfaShadePos = gl.getUniformLocation(this.jfaShadeProgram, 'u_posTex');
+    this.uJfaShadeCol = gl.getUniformLocation(this.jfaShadeProgram, 'u_colTex');
+    this.uJfaShadeCanvasSize = gl.getUniformLocation(this.jfaShadeProgram, 'u_canvasSize');
+    this.uJfaShadeJfaSize = gl.getUniformLocation(this.jfaShadeProgram, 'u_jfaSize');
+    this.uJfaShadeEdge = gl.getUniformLocation(this.jfaShadeProgram, 'u_edgeStrength');
   }
 
   resize(cssPixels) {
@@ -399,6 +583,9 @@ export class MorphRenderer {
       case 'fluid':
         this._computeFluidSwarm(progress, dtSec, isPlaying);
         break;
+      case 'voronoi':
+        this._computeVoronoiShift(progress);
+        break;
       case 'vortex':
         this._computeSwirlVortex(progress);
         break;
@@ -453,6 +640,43 @@ export class MorphRenderer {
       pos[i2] = sx[i] + (tx[i] - sx[i]) * u;
       pos[i2 + 1] = sy[i] + (ty[i] - sy[i]) * u;
       scl[i] = 1.0;
+    }
+  }
+
+  /**
+   * Voronoi Cell Shift motion:
+   * Groups nearby seeds into coherent cellular plates that breathe, shear,
+   * and slide past each other organically while JFA fills the Voronoi polygons.
+   */
+  _computeVoronoiShift(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+    const env = Math.sin(Math.PI * t);
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      // Quantized cellular phase so neighboring pixels shift in organic Voronoi pockets
+      const cellX = Math.floor(sx[i] * 7.0);
+      const cellY = Math.floor(sy[i] * 7.0);
+      const cellPhase = Math.sin(cellX * 12.9898 + cellY * 78.233) * 0.5 + 0.5;
+      const delay = cellPhase * 0.24;
+      const localT = clamp01((t - delay) / (1.0 - delay));
+      const u = easeInOutCubic(localT);
+
+      const dx = tx[i] - sx[i];
+      const dy = ty[i] - sy[i];
+      const bx = sx[i] + dx * u;
+      const by = sy[i] + dy * u;
+
+      // Cellular tectonic shear + subtle organic breathing so Voronoi facets morph dramatically
+      const localEnv = Math.sin(Math.PI * localT);
+      const shearAngle = (cellPhase * 6.28318) + (Math.sin(bx * 6.0) - Math.cos(by * 6.0)) * 1.1;
+      const amp = 0.036 * localEnv * (0.65 + 0.7 * seeds[i]);
+
+      const i2 = i << 1;
+      pos[i2] = clamp01(bx + Math.cos(shearAngle) * amp);
+      pos[i2 + 1] = clamp01(by + Math.sin(shearAngle) * amp);
+      scl[i] = 1.0 + 0.14 * env;
     }
   }
 
@@ -722,6 +946,21 @@ export class MorphRenderer {
   _drawWebGL(progress, uploadColors) {
     const gl = this.gl;
 
+    // Upload dynamic buffers once
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glPosBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.posBuf);
+    if (uploadColors) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glColBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.colBuf);
+    }
+
+    // Use GPU Jump Flood Voronoi whenever shape is 'voronoi' OR mode is 'voronoi'
+    const useVoronoi = (this.shape === 'voronoi' || this.mode === 'voronoi') && progress > 0.002 && progress < 0.998;
+    if (useVoronoi) {
+      this._drawVoronoiJFA(progress);
+      return;
+    }
+
     if (this.trails && progress > 0.005 && progress < 0.995) {
       gl.useProgram(this.fadeProgram);
       gl.uniform1f(this.uFadeAlpha, 0.22);
@@ -735,27 +974,75 @@ export class MorphRenderer {
     gl.useProgram(this.program);
 
     const cellPx = this.canvas.width / this.size;
-    const baseSize = this.shape === 'square' ? Math.max(1.0, Math.ceil(cellPx * 1.04)) : Math.max(1.0, cellPx * 1.08);
+    const baseSize = this.shape === 'square' || this.shape === 'voronoi'
+      ? Math.max(1.0, Math.ceil(cellPx * 1.04))
+      : Math.max(1.0, cellPx * 1.08);
     const shapeInt = this.shape === 'circle' ? 2 : this.shape === 'rounded' ? 1 : 0;
 
     gl.uniform1f(this.uBasePointSize, baseSize);
     gl.uniform1i(this.uShape, shapeInt);
 
     gl.bindVertexArray(this.vao);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.glPosBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.posBuf);
-
-    if (uploadColors) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.glColBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.colBuf);
-    }
-
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glScaleBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.scaleBuf);
 
     gl.drawArrays(gl.POINTS, 0, this.count);
     gl.bindVertexArray(null);
+  }
+
+  _drawVoronoiJFA(progress) {
+    const gl = this.gl;
+    const N = this.jfaSize;
+
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, N, N);
+
+    // Pass 0: Splat all pixel seeds into FBO[0]
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.jfaFbo[0]);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.jfaSeedProgram);
+    gl.bindVertexArray(this.jfaSeedVao);
+    gl.drawArrays(gl.POINTS, 0, this.count);
+
+    // Passes 1..log2(N): Jump Flood Algorithm
+    gl.useProgram(this.jfaFloodProgram);
+    gl.uniform1f(this.uJfaFloodSize, N);
+    gl.uniform1i(this.uJfaFloodPos, 0);
+    gl.uniform1i(this.uJfaFloodCol, 1);
+    gl.bindVertexArray(this.fadeVao);
+
+    let readIdx = 0;
+    for (let step = N >> 1; step >= 1; step >>= 1) {
+      const writeIdx = 1 - readIdx;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.jfaFbo[writeIdx]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.jfaPosTex[readIdx]);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.jfaColTex[readIdx]);
+      gl.uniform1f(this.uJfaFloodStep, step);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      readIdx = writeIdx;
+    }
+
+    // Final Pass: Render Voronoi tessellation to canvas
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.useProgram(this.jfaShadeProgram);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.jfaPosTex[readIdx]);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.jfaColTex[readIdx]);
+    gl.uniform1i(this.uJfaShadePos, 0);
+    gl.uniform1i(this.uJfaShadeCol, 1);
+    gl.uniform1f(this.uJfaShadeCanvasSize, this.canvas.width);
+    gl.uniform1f(this.uJfaShadeJfaSize, N);
+    // Subtle polygon edge bevel peaks mid-morph and fades cleanly to 0 at endpoints
+    gl.uniform1f(this.uJfaShadeEdge, Math.sin(Math.PI * progress));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindVertexArray(null);
+    gl.enable(gl.BLEND);
   }
 
   _drawCanvas2D(progress) {

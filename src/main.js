@@ -1,10 +1,23 @@
 import { PRESETS, getPresetCanvas } from './presets.js';
 import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
 import { MorphRenderer, ANIMATION_MODES } from './renderer.js';
+import { LiveDrawEngine } from './drawMode.js';
 
 // DOM Elements
 const canvas = document.getElementById('morphCanvas');
+const drawCanvas = document.getElementById('drawCanvas');
 const canvasFrame = document.getElementById('canvasFrame');
+const workspaceTabs = document.getElementById('workspaceTabs');
+const morphTransport = document.getElementById('morphTransport');
+const drawToolbar = document.getElementById('drawToolbar');
+const drawSwatches = document.getElementById('drawSwatches');
+const drawColorPicker = document.getElementById('drawColorPicker');
+const drawBrushSlider = document.getElementById('drawBrushSlider');
+const drawPullSlider = document.getElementById('drawPullSlider');
+const btnDrawMorphToggle = document.getElementById('btnDrawMorphToggle');
+const btnDrawConfetti = document.getElementById('btnDrawConfetti');
+const btnDrawClear = document.getElementById('btnDrawClear');
+const btnDrawToMorph = document.getElementById('btnDrawToMorph');
 const solveOverlay = document.getElementById('solveOverlay');
 const solveStage = document.getElementById('solveStage');
 const solveProgressFill = document.getElementById('solveProgressFill');
@@ -73,8 +86,10 @@ const gifHoldValue = document.getElementById('gifHoldValue');
 
 // Application State
 const renderer = new MorphRenderer(canvas);
+const drawEngine = new LiveDrawEngine(drawCanvas);
 
 const state = {
+  activeTab: 'morph', // 'morph' | 'draw'
   sourceImage: null,
   targetImage: null,
   sourceName: 'Sunset Peaks',
@@ -253,9 +268,125 @@ function wireUploadZone(dropZone, fileInput, uploadBtn, presetSelect, isSource) 
   });
 }
 
+function syncDrawTarget() {
+  if (!state.targetImage) return;
+  const drawSize = 128;
+  const targetRgba = sampleImageToGrid(state.targetImage, drawSize, state.cropMode);
+  drawEngine.setTargetRgba(drawSize, targetRgba);
+
+  // Render target-extracted color swatches
+  const swatches = drawEngine.extractTargetSwatches();
+  drawSwatches.innerHTML = '';
+  swatches.forEach((rgb, idx) => {
+    const hex = '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+    const btn = document.createElement('button');
+    btn.className = `swatch-btn${idx === 0 ? ' active' : ''}`;
+    btn.style.background = hex;
+    btn.title = `Target swatch ${hex}`;
+    btn.addEventListener('click', () => {
+      drawEngine.setBrushHex(hex);
+      drawColorPicker.value = hex;
+      for (const el of drawSwatches.querySelectorAll('.swatch-btn')) {
+        el.classList.toggle('active', el === btn);
+      }
+    });
+    drawSwatches.appendChild(btn);
+    if (idx === 0) {
+      drawEngine.setBrushHex(hex);
+      drawColorPicker.value = hex;
+    }
+  });
+}
+
+function setActiveTab(tab) {
+  state.activeTab = tab;
+  for (const el of workspaceTabs.querySelectorAll('.tab-pill')) {
+    el.classList.toggle('active', el.dataset.tab === tab);
+  }
+  const isDraw = tab === 'draw';
+  canvas.hidden = isDraw;
+  drawCanvas.hidden = !isDraw;
+  morphTransport.hidden = isDraw;
+  drawToolbar.hidden = !isDraw;
+  if (isDraw) {
+    syncDrawTarget();
+    drawEngine.renderToCanvas(drawCanvas);
+  }
+}
+
+workspaceTabs.addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-pill');
+  if (!btn) return;
+  setActiveTab(btn.dataset.tab);
+});
+
+// Pointer drawing handlers for Live Draw Mode
+function getNormalizedCanvasPos(ev) {
+  const rect = drawCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)),
+  };
+}
+
+drawCanvas.addEventListener('pointerdown', (ev) => {
+  drawCanvas.setPointerCapture(ev.pointerId);
+  drawEngine.isDrawing = true;
+  const p = getNormalizedCanvasPos(ev);
+  drawEngine.paintAtNormalized(p.x, p.y, true);
+});
+
+drawCanvas.addEventListener('pointermove', (ev) => {
+  if (!drawEngine.isDrawing) return;
+  const p = getNormalizedCanvasPos(ev);
+  drawEngine.paintAtNormalized(p.x, p.y, false);
+});
+
+drawCanvas.addEventListener('pointerup', () => drawEngine.endStroke());
+drawCanvas.addEventListener('pointercancel', () => drawEngine.endStroke());
+
+drawColorPicker.addEventListener('input', () => {
+  drawEngine.setBrushHex(drawColorPicker.value);
+  for (const el of drawSwatches.querySelectorAll('.swatch-btn')) el.classList.remove('active');
+});
+
+drawBrushSlider.addEventListener('input', () => {
+  drawEngine.brushRadius = parseInt(drawBrushSlider.value, 10);
+});
+
+drawPullSlider.addEventListener('input', () => {
+  drawEngine.morphStrength = parseInt(drawPullSlider.value, 10) / 100;
+});
+
+btnDrawMorphToggle.addEventListener('click', () => {
+  drawEngine.morphEnabled = !drawEngine.morphEnabled;
+  btnDrawMorphToggle.classList.toggle('active', drawEngine.morphEnabled);
+  btnDrawMorphToggle.textContent = drawEngine.morphEnabled ? 'Live Morph: ON' : 'Live Morph: PAUSED';
+});
+
+btnDrawConfetti.addEventListener('click', () => {
+  drawEngine.seedRandomNoise();
+});
+
+btnDrawClear.addEventListener('click', () => {
+  drawEngine.clear('#101322');
+});
+
+btnDrawToMorph.addEventListener('click', () => {
+  const drawingCanvas = drawEngine.exportAsCanvas();
+  state.sourceImage = drawingCanvas;
+  state.sourceName = 'Live Drawing';
+  updateThumbnails();
+  setActiveTab('morph');
+  triggerSolve();
+});
+
 // Worker Orchestration
 function triggerSolve() {
   if (!state.sourceImage || !state.targetImage) return;
+  if (state.activeTab === 'draw') {
+    syncDrawTarget();
+  }
 
   if (state.worker) {
     state.worker.terminate();
@@ -290,6 +421,12 @@ function triggerSolve() {
       solveStage.textContent = msg.stage;
       solveProgressFill.style.width = `${pct}%`;
       solvePct.textContent = `${pct}%`;
+    } else if (msg.type === 'preview') {
+      // Live Background Solver Visualization (Obamify-style): show intermediate swap state live!
+      if (state.activeTab === 'morph' && !state.isExportingGif) {
+        renderer.setData(size, srcCopy, dstCopy, msg.sourceToTarget, []);
+        renderer.renderFrame(1.0, 1 / 60, false);
+      }
     } else if (msg.type === 'done') {
       state.isSolving = false;
       state.hasData = true;
@@ -754,6 +891,13 @@ let lastTime = performance.now();
 function tick(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
+
+  if (state.activeTab === 'draw') {
+    drawEngine.step();
+    drawEngine.renderToCanvas(drawCanvas);
+    requestAnimationFrame(tick);
+    return;
+  }
 
   if (state.hasData && !state.isSolving && !state.isExportingGif) {
     if (state.isPlaying) {
