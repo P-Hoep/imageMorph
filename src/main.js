@@ -58,7 +58,18 @@ const colorAssistSlider = document.getElementById('colorAssistSlider');
 const colorAssistValue = document.getElementById('colorAssistValue');
 
 const btnExportPng = document.getElementById('btnExportPng');
+const btnOpenGifModal = document.getElementById('btnOpenGifModal');
 const btnRecordVideo = document.getElementById('btnRecordVideo');
+
+const gifModal = document.getElementById('gifModal');
+const btnCloseGifModal = document.getElementById('btnCloseGifModal');
+const btnCancelGif = document.getElementById('btnCancelGif');
+const btnStartGifExport = document.getElementById('btnStartGifExport');
+const gifLoopSegmented = document.getElementById('gifLoopSegmented');
+const gifSizeSelect = document.getElementById('gifSizeSelect');
+const gifFpsSelect = document.getElementById('gifFpsSelect');
+const gifHoldSlider = document.getElementById('gifHoldSlider');
+const gifHoldValue = document.getElementById('gifHoldValue');
 
 // Application State
 const renderer = new MorphRenderer(canvas);
@@ -90,8 +101,10 @@ const state = {
   isSolving: false,
   hasData: false,
 
-  // Recording
+  // Recording / Exporting
   isRecording: false,
+  isExportingGif: false,
+  gifLoopMode: 'boomerang',
 };
 
 // Populate Preset Dropdowns
@@ -515,6 +528,164 @@ btnExportPng.addEventListener('click', () => {
   link.click();
 });
 
+// Export Looping / Boomerang GIF
+function openGifModal() {
+  if (!state.hasData || state.isSolving || state.isExportingGif) return;
+  gifModal.hidden = false;
+}
+
+function closeGifModal() {
+  gifModal.hidden = true;
+}
+
+btnOpenGifModal.addEventListener('click', openGifModal);
+btnCloseGifModal.addEventListener('click', closeGifModal);
+btnCancelGif.addEventListener('click', closeGifModal);
+gifModal.addEventListener('click', (e) => {
+  if (e.target === gifModal) closeGifModal();
+});
+
+gifLoopSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  state.gifLoopMode = btn.dataset.loop;
+  for (const el of gifLoopSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+});
+
+gifHoldSlider.addEventListener('input', () => {
+  const sec = parseInt(gifHoldSlider.value, 10) / 10;
+  gifHoldValue.textContent = `${sec.toFixed(1)}s`;
+});
+
+btnStartGifExport.addEventListener('click', async () => {
+  if (!state.hasData || state.isExportingGif) return;
+  closeGifModal();
+
+  const gifSize = parseInt(gifSizeSelect.value, 10);
+  const fps = parseInt(gifFpsSelect.value, 10);
+  const holdSec = parseInt(gifHoldSlider.value, 10) / 10;
+  const isBoomerang = state.gifLoopMode === 'boomerang';
+
+  const wasPlaying = state.isPlaying;
+  const savedProgress = state.progress;
+
+  state.isExportingGif = true;
+  setPlaying(false);
+  btnOpenGifModal.disabled = true;
+
+  solveOverlay.hidden = false;
+  solveStage.textContent = 'Capturing animation frames…';
+  solveProgressFill.style.width = '2%';
+  solvePct.textContent = '2%';
+
+  // Allow overlay to paint before capturing
+  await new Promise((r) => requestAnimationFrame(r));
+
+  // Duration scaled by current playback speed (clamped to keep GIF snappy)
+  const morphDurationSec = Math.min(4.0, Math.max(1.2, 2.4 / state.speed));
+  const steps = Math.max(16, Math.round(morphDurationSec * fps));
+  const dt = 1 / fps;
+  const frameDelayCs = Math.max(2, Math.round(100 / fps));
+  const holdCs = Math.max(frameDelayCs, Math.round(holdSec * 100));
+
+  const captureCanvas = document.createElement('canvas');
+  captureCanvas.width = gifSize;
+  captureCanvas.height = gifSize;
+  const capCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
+  capCtx.imageSmoothingEnabled = true;
+  capCtx.imageSmoothingQuality = 'high';
+
+  const uniqueFrames = [];
+  renderer.clearCanvas();
+  renderer.resetPhysics(0);
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    renderer.renderFrame(t, dt, i > 0 && i < steps);
+    capCtx.drawImage(canvas, 0, 0, gifSize, gifSize);
+    uniqueFrames.push(capCtx.getImageData(0, 0, gifSize, gifSize).data);
+
+    if (i % 4 === 0 || i === steps) {
+      const pct = Math.round((i / steps) * 20);
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  // Assemble frame order & per-frame delays
+  const frameOrder = [];
+  const delaysCs = [];
+
+  for (let i = 0; i <= steps; i++) {
+    frameOrder.push(i);
+    delaysCs.push(i === 0 || i === steps ? holdCs : frameDelayCs);
+  }
+
+  if (isBoomerang) {
+    // Seamlessly reverse back from Target -> Source without duplicating endpoints
+    for (let i = steps - 1; i >= 1; i--) {
+      frameOrder.push(i);
+      delaysCs.push(frameDelayCs);
+    }
+  }
+
+  const gifWorker = new Worker('./src/gifWorker.js');
+  const transferables = uniqueFrames.map((f) => f.buffer);
+
+  gifWorker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (msg.type === 'progress') {
+      const pct = Math.round(20 + msg.progress * 80);
+      solveStage.textContent = msg.stage;
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+    } else if (msg.type === 'done') {
+      gifWorker.terminate();
+      state.isExportingGif = false;
+      btnOpenGifModal.disabled = false;
+      solveOverlay.hidden = true;
+
+      const blob = new Blob([msg.gifBytes], { type: 'image/gif' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `imagemorph-${renderer.mode}-${isBoomerang ? 'boomerang' : 'loop'}.gif`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      // Restore live playback state
+      state.progress = savedProgress;
+      renderer.clearCanvas();
+      renderer.resetPhysics(savedProgress);
+      renderer.renderFrame(savedProgress, 1 / 60, false);
+      setPlaying(wasPlaying);
+    }
+  };
+
+  gifWorker.onerror = (err) => {
+    console.error('GIF encoder error:', err);
+    gifWorker.terminate();
+    state.isExportingGif = false;
+    btnOpenGifModal.disabled = false;
+    solveOverlay.hidden = true;
+    setPlaying(wasPlaying);
+  };
+
+  gifWorker.postMessage(
+    {
+      width: gifSize,
+      height: gifSize,
+      frames: uniqueFrames,
+      frameOrder,
+      delaysCs,
+    },
+    transferables
+  );
+});
+
 // Record WebM Video of a clean Source -> Target morph
 btnRecordVideo.addEventListener('click', () => {
   if (!state.hasData || state.isRecording) return;
@@ -584,7 +755,7 @@ function tick(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  if (state.hasData && !state.isSolving) {
+  if (state.hasData && !state.isSolving && !state.isExportingGif) {
     if (state.isPlaying) {
       if (state.holdTimer > 0) {
         state.holdTimer -= dt;

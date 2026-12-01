@@ -272,19 +272,23 @@ function writeLzwImageData(writer, indices) {
 }
 
 self.onmessage = (event) => {
-  const { width, height, frames, delaysCs } = event.data;
-  const total = frames.length;
+  const { width, height, frames, delaysCs, frameOrder } = event.data;
+  const order = frameOrder || frames.map((_, i) => i);
+  const total = order.length;
 
   self.postMessage({ type: 'progress', progress: 0.05, stage: 'Building 256-color palette…' });
 
-  // Sample start, middle, and end frames for a rich shared Global Color Table
+  // Sample start, middle, and end unique frames for a rich shared Global Color Table
   const sampleSet = [frames[0]];
-  if (total > 2) sampleSet.push(frames[total >> 1]);
-  if (total > 1) sampleSet.push(frames[total - 1]);
+  if (frames.length > 2) sampleSet.push(frames[frames.length >> 1]);
+  if (frames.length > 1) sampleSet.push(frames[frames.length - 1]);
   const palette = buildMedianCutPalette(sampleSet);
 
   const lut = new Int16Array(32768);
   lut.fill(-1);
+
+  // Cache quantized index arrays per unique frame (2x faster for boomerang loops!)
+  const indexCache = new Array(frames.length);
 
   const writer = new ByteWriter(Math.max(65536, width * height * 2));
 
@@ -311,9 +315,14 @@ self.onmessage = (event) => {
   writer.writeUint16LE(0); // 0 = loop forever
   writer.writeByte(0x00);
 
-  for (let f = 0; f < total; f++) {
-    const indices = mapFrameToIndices(frames[f], palette, lut);
-    const delay = Math.max(2, Math.round(delaysCs[f] || 5));
+  for (let i = 0; i < total; i++) {
+    const fIdx = order[i];
+    let indices = indexCache[fIdx];
+    if (!indices) {
+      indices = mapFrameToIndices(frames[fIdx], palette, lut);
+      indexCache[fIdx] = indices;
+    }
+    const delay = Math.max(2, Math.round(delaysCs[i] || 5));
 
     // Graphic Control Extension
     writer.writeByte(0x21);
@@ -335,11 +344,11 @@ self.onmessage = (event) => {
     // LZW Image Data
     writeLzwImageData(writer, indices);
 
-    if (f % 3 === 0 || f === total - 1) {
+    if (i % 3 === 0 || i === total - 1) {
       self.postMessage({
         type: 'progress',
-        progress: 0.12 + ((f + 1) / total) * 0.88,
-        stage: `Encoding GIF frame ${f + 1} / ${total}…`,
+        progress: 0.12 + ((i + 1) / total) * 0.88,
+        stage: `Encoding GIF frame ${i + 1} / ${total}…`,
       });
     }
   }
