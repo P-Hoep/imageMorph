@@ -2,6 +2,16 @@ import { PRESETS, getPresetCanvas } from './presets.js';
 import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
 import { MorphRenderer, ANIMATION_MODES } from './renderer.js';
 import { LiveDrawEngine } from './drawMode.js';
+import {
+  saveUploadedImageToLibrary,
+  getLibraryItems,
+  getLibraryItemById,
+  deleteLibraryItem,
+  clearLibrary,
+  saveActiveSelection,
+  loadActiveSelection,
+  loadImageFromDataUrl,
+} from './storage.js';
 
 // DOM Elements
 const canvas = document.getElementById('morphCanvas');
@@ -41,7 +51,12 @@ const btnUploadSource = document.getElementById('btnUploadSource');
 const btnUploadTarget = document.getElementById('btnUploadTarget');
 const sourcePresetSelect = document.getElementById('sourcePresetSelect');
 const targetPresetSelect = document.getElementById('targetPresetSelect');
+const btnRandomPair = document.getElementById('btnRandomPair');
 const btnSwapImages = document.getElementById('btnSwapImages');
+const libraryBox = document.getElementById('libraryBox');
+const libraryCount = document.getElementById('libraryCount');
+const libraryGrid = document.getElementById('libraryGrid');
+const btnClearLibrary = document.getElementById('btnClearLibrary');
 
 const algorithmSelect = document.getElementById('algorithmSelect');
 const resolutionSelect = document.getElementById('resolutionSelect');
@@ -94,6 +109,8 @@ const state = {
   targetImage: null,
   sourceName: 'Sunset Peaks',
   targetName: 'Pop Portrait',
+  sourceRef: { type: 'preset', id: 'sunset' },
+  targetRef: { type: 'preset', id: 'portrait' },
   size: 128,
   algorithm: 'genetic',
   proximityWeight: 0.18,
@@ -200,6 +217,93 @@ function syncTimelineUI() {
   timelinePct.textContent = `${Math.round(state.progress * 100)}%`;
 }
 
+function persistSelection() {
+  saveActiveSelection({
+    source: state.sourceRef,
+    target: state.targetRef,
+  });
+}
+
+async function applyLibraryItem(item, isSource) {
+  try {
+    const img = await loadImageFromDataUrl(item.dataUrl);
+    if (isSource) {
+      state.sourceImage = img;
+      state.sourceName = item.name;
+      state.sourceRef = { type: 'library', id: item.id };
+    } else {
+      state.targetImage = img;
+      state.targetName = item.name;
+      state.targetRef = { type: 'library', id: item.id };
+    }
+    persistSelection();
+    updateThumbnails();
+    triggerSolve();
+  } catch (err) {
+    console.warn('Failed to load library item:', err);
+  }
+}
+
+async function refreshLibraryUI() {
+  const items = await getLibraryItems();
+  libraryCount.textContent = String(items.length);
+  libraryBox.hidden = items.length === 0;
+  libraryGrid.innerHTML = '';
+
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'lib-item';
+    card.title = item.name;
+
+    const img = document.createElement('img');
+    img.src = item.thumbUrl || item.dataUrl;
+    img.alt = item.name;
+    card.appendChild(img);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'lib-overlay';
+
+    const btnSrc = document.createElement('button');
+    btnSrc.className = 'lib-act-btn lib-act-src';
+    btnSrc.textContent = 'SRC';
+    btnSrc.title = `Set "${item.name}" as Source`;
+    btnSrc.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyLibraryItem(item, true);
+    });
+
+    const btnTgt = document.createElement('button');
+    btnTgt.className = 'lib-act-btn lib-act-tgt';
+    btnTgt.textContent = 'TGT';
+    btnTgt.title = `Set "${item.name}" as Target`;
+    btnTgt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      applyLibraryItem(item, false);
+    });
+
+    const btnDel = document.createElement('button');
+    btnDel.className = 'lib-del-btn';
+    btnDel.textContent = '×';
+    btnDel.title = 'Remove from library';
+    btnDel.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await deleteLibraryItem(item.id);
+      await refreshLibraryUI();
+    });
+
+    overlay.appendChild(btnSrc);
+    overlay.appendChild(btnTgt);
+    overlay.appendChild(btnDel);
+    card.appendChild(overlay);
+    libraryGrid.appendChild(card);
+  }
+}
+
+btnClearLibrary.addEventListener('click', async () => {
+  await clearLibrary();
+  await refreshLibraryUI();
+});
+
 // Upload & Drag-and-Drop Wiring
 function wireUploadZone(dropZone, fileInput, uploadBtn, presetSelect, isSource) {
   const handleFile = async (file) => {
@@ -207,15 +311,20 @@ function wireUploadZone(dropZone, fileInput, uploadBtn, presetSelect, isSource) 
     try {
       const img = await loadImageFromFile(file);
       const cleanName = file.name.replace(/\.[^.]+$/, '');
+      const saved = await saveUploadedImageToLibrary(img, cleanName);
       if (isSource) {
         state.sourceImage = img;
         state.sourceName = cleanName;
+        if (saved) state.sourceRef = { type: 'library', id: saved.id };
       } else {
         state.targetImage = img;
         state.targetName = cleanName;
+        if (saved) state.targetRef = { type: 'library', id: saved.id };
       }
+      persistSelection();
       updateThumbnails();
       triggerSolve();
+      refreshLibraryUI();
     } catch (err) {
       alert('Could not load that image file. Please try a PNG, JPG, or WebP image.');
     }
@@ -235,10 +344,13 @@ function wireUploadZone(dropZone, fileInput, uploadBtn, presetSelect, isSource) 
     if (isSource) {
       state.sourceImage = c;
       state.sourceName = preset.name;
+      state.sourceRef = { type: 'preset', id };
     } else {
       state.targetImage = c;
       state.targetName = preset.name;
+      state.targetRef = { type: 'preset', id };
     }
+    persistSelection();
     updateThumbnails();
     triggerSolve();
   });
@@ -372,11 +484,15 @@ btnDrawClear.addEventListener('click', () => {
   drawEngine.clear('#101322');
 });
 
-btnDrawToMorph.addEventListener('click', () => {
+btnDrawToMorph.addEventListener('click', async () => {
   const drawingCanvas = drawEngine.exportAsCanvas();
+  const saved = await saveUploadedImageToLibrary(drawingCanvas, 'Live Drawing');
   state.sourceImage = drawingCanvas;
   state.sourceName = 'Live Drawing';
+  if (saved) state.sourceRef = { type: 'library', id: saved.id };
+  persistSelection();
   updateThumbnails();
+  refreshLibraryUI();
   setActiveTab('morph');
   triggerSolve();
 });
@@ -487,19 +603,42 @@ function syncCanvasSize() {
 window.addEventListener('resize', syncCanvasSize);
 
 // Controls Event Listeners
+btnRandomPair.addEventListener('click', () => {
+  const i = Math.floor(Math.random() * PRESETS.length);
+  let j = Math.floor(Math.random() * (PRESETS.length - 1));
+  if (j >= i) j++;
+  const pSrc = PRESETS[i];
+  const pTgt = PRESETS[j];
+  state.sourceImage = getPresetCanvas(pSrc.id);
+  state.sourceName = pSrc.name;
+  state.sourceRef = { type: 'preset', id: pSrc.id };
+  state.targetImage = getPresetCanvas(pTgt.id);
+  state.targetName = pTgt.name;
+  state.targetRef = { type: 'preset', id: pTgt.id };
+  sourcePresetSelect.value = pSrc.id;
+  targetPresetSelect.value = pTgt.id;
+  persistSelection();
+  updateThumbnails();
+  triggerSolve();
+});
+
 btnSwapImages.addEventListener('click', () => {
   const tmpImg = state.sourceImage;
   const tmpName = state.sourceName;
+  const tmpRef = state.sourceRef;
   const tmpPreset = sourcePresetSelect.value;
 
   state.sourceImage = state.targetImage;
   state.sourceName = state.targetName;
+  state.sourceRef = state.targetRef;
   sourcePresetSelect.value = targetPresetSelect.value;
 
   state.targetImage = tmpImg;
   state.targetName = tmpName;
+  state.targetRef = tmpRef;
   targetPresetSelect.value = tmpPreset;
 
+  persistSelection();
   updateThumbnails();
   triggerSolve();
 });
@@ -937,11 +1076,58 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 
-// Boot
-initPresetsUI();
-initModeCards();
-wireUploadZone(sourceDropZone, sourceFileInput, btnUploadSource, sourcePresetSelect, true);
-wireUploadZone(targetDropZone, targetFileInput, btnUploadTarget, targetPresetSelect, false);
-syncCanvasSize();
-triggerSolve();
-requestAnimationFrame(tick);
+// Boot: restore cached images & recent uploads library before first solve
+async function boot() {
+  initPresetsUI();
+  initModeCards();
+  wireUploadZone(sourceDropZone, sourceFileInput, btnUploadSource, sourcePresetSelect, true);
+  wireUploadZone(targetDropZone, targetFileInput, btnUploadTarget, targetPresetSelect, false);
+  syncCanvasSize();
+
+  const savedSel = await loadActiveSelection();
+  if (savedSel) {
+    const restoreSlot = async (ref, isSource) => {
+      if (!ref) return;
+      if (ref.type === 'library') {
+        const item = await getLibraryItemById(ref.id);
+        if (item) {
+          const img = await loadImageFromDataUrl(item.dataUrl);
+          if (isSource) {
+            state.sourceImage = img;
+            state.sourceName = item.name;
+            state.sourceRef = ref;
+          } else {
+            state.targetImage = img;
+            state.targetName = item.name;
+            state.targetRef = ref;
+          }
+        }
+      } else if (ref.type === 'preset') {
+        const preset = PRESETS.find((p) => p.id === ref.id);
+        if (preset) {
+          const c = getPresetCanvas(preset.id);
+          if (isSource) {
+            state.sourceImage = c;
+            state.sourceName = preset.name;
+            state.sourceRef = ref;
+            sourcePresetSelect.value = preset.id;
+          } else {
+            state.targetImage = c;
+            state.targetName = preset.name;
+            state.targetRef = ref;
+            targetPresetSelect.value = preset.id;
+          }
+        }
+      }
+    };
+    await restoreSlot(savedSel.source, true);
+    await restoreSlot(savedSel.target, false);
+    updateThumbnails();
+  }
+
+  await refreshLibraryUI();
+  triggerSolve();
+  requestAnimationFrame(tick);
+}
+
+boot();

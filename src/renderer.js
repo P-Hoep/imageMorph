@@ -56,6 +56,78 @@ export const ANIMATION_MODES = [
     badge: 'Algorithm',
     description: 'Watch the actual pairwise-swap solver mutate the source image step-by-step into the target.',
   },
+  {
+    id: 'blackhole',
+    name: 'Black Hole Singularity',
+    badge: 'Astrophysics',
+    description: 'Pixels spiral into a relativistic accretion disk around a central singularity before bursting into the target.',
+  },
+  {
+    id: 'magnetic',
+    name: 'Magnetic Field Lines',
+    badge: 'Dipole',
+    description: 'Pixels snap along curved north–south dipole magnetic field lines like iron filings in a field.',
+  },
+  {
+    id: 'flocking',
+    name: 'Murmuration Boids',
+    badge: 'Flock',
+    description: 'Coherent starling-like ribbons of pixels bank, weave, and swoop in synchronized aerial streams.',
+  },
+  {
+    id: 'explosion',
+    name: 'Supernova Shockwave',
+    badge: 'Blast',
+    description: 'A radial shockwave blasts pixels outward into zero-G drift before imploding cleanly into the target.',
+  },
+  {
+    id: 'quantum',
+    name: 'Quantum Teleport',
+    badge: 'Sci-Fi',
+    description: 'Heisenberg position jitter and horizontal phase-quantized scanlines dematerialize and reform the image.',
+  },
+  {
+    id: 'origami',
+    name: '3D Ribbon Fold',
+    badge: 'Geometric',
+    description: 'Horizontal strips twist and flip 180° in 3D perspective like mechanical split-flap origami ribbons.',
+  },
+  {
+    id: 'matrix',
+    name: 'Matrix Rain Cascade',
+    badge: 'Cyber',
+    description: 'Staggered digital rain columns stream downward in glowing vertical streaks before locking into place.',
+  },
+  {
+    id: 'elastic',
+    name: 'Elastic Slingshot',
+    badge: 'Spring',
+    description: 'Pixels pull backward in elastic anticipation, then snap into their target slots with damped spring bounce.',
+  },
+  {
+    id: 'particlelife',
+    name: 'Particle Life (Species)',
+    badge: 'A-Life',
+    description: '6 color-based species chase, cluster, and repel each other with an asymmetric attraction/repulsion matrix.',
+  },
+  {
+    id: 'conway',
+    name: "Conway's Game of Life",
+    badge: 'Cellular',
+    description: 'A live B3/S23 Game of Life automaton ripples across the canvas, carrying and morphing pixels in living waves.',
+  },
+  {
+    id: 'physarum',
+    name: 'Slime Mold (Physarum)',
+    badge: 'Bio-Net',
+    description: 'Chemotaxis agents deposit and follow diffusing pheromone trails, forming organic vein networks into the target.',
+  },
+  {
+    id: 'mitosis',
+    name: 'Cellular Mitosis',
+    badge: 'Biology',
+    description: 'Pixels cluster into soft dividing cell colonies that split and push apart with strong core repulsion.',
+  },
 ];
 
 function easeInOutCubic(t) {
@@ -285,6 +357,35 @@ export class MorphRenderer {
     this.physGridSumY = null;
     this.lastFluidProgress = -1;
 
+    // Artificial-Life & Biological Simulation state
+    this.species = null;          // Uint8Array (0..5) per pixel based on hue/luma
+    this.speciesMatrix = [
+      // 6x6 asymmetric attraction/repulsion matrix for Particle Life
+      [ 0.45,  0.75, -0.55,  0.15, -0.70,  0.30],
+      [-0.60,  0.40,  0.80, -0.45,  0.20, -0.35],
+      [ 0.25, -0.65,  0.50,  0.75, -0.40,  0.15],
+      [-0.50,  0.30, -0.70,  0.45,  0.80, -0.30],
+      [ 0.70, -0.35,  0.20, -0.60,  0.40,  0.75],
+      [-0.40,  0.65, -0.30,  0.25, -0.75,  0.50],
+    ];
+    this.plGridSize = 32;
+    this.plCellSpeciesCount = new Int32Array(32 * 32 * 6);
+    this.plCellSumX = new Float32Array(32 * 32 * 6);
+    this.plCellSumY = new Float32Array(32 * 32 * 6);
+
+    // Conway's Game of Life (64x64 live automaton)
+    this.lifeSize = 64;
+    this.lifeGrid = new Uint8Array(64 * 64);
+    this.lifeNext = new Uint8Array(64 * 64);
+    this.lifeAge = new Float32Array(64 * 64);
+    this.lifeAccum = 0;
+
+    // Physarum Slime Mold pheromone trail map (96x96)
+    this.trailSize = 96;
+    this.trailMap = new Float32Array(96 * 96);
+    this.trailNext = new Float32Array(96 * 96);
+    this.agentHeading = null; // Float32Array per pixel
+
     // Render settings
     this.mode = 'fluid';
     this.shape = 'square';
@@ -481,6 +582,8 @@ export class MorphRenderer {
     this.physY = new Float32Array(count);
     this.physVx = new Float32Array(count);
     this.physVy = new Float32Array(count);
+    this.species = new Uint8Array(count);
+    this.agentHeading = new Float32Array(count);
 
     this.physGridSize = Math.min(64, Math.max(20, Math.floor(size * 0.35)));
     const gTotal = this.physGridSize * this.physGridSize;
@@ -531,7 +634,27 @@ export class MorphRenderer {
       rng ^= rng >>> 17;
       rng ^= rng << 5;
       this.seeds[idx] = (rng >>> 0) / 4294967296;
+
+      // Assign biological species (0..5) from RGB hue/luminance for Particle Life
+      const rr = this.srcRgb[c3], gg = this.srcRgb[c3 + 1], bb = this.srcRgb[c3 + 2];
+      const maxC = Math.max(rr, gg, bb);
+      const minC = Math.min(rr, gg, bb);
+      let sp = 0;
+      if (maxC - minC < 0.08) {
+        sp = Math.min(5, Math.floor((rr + gg + bb) * 2.0));
+      } else {
+        let h = 0;
+        if (maxC === rr) h = ((gg - bb) / (maxC - minC) + 6) % 6;
+        else if (maxC === gg) h = (bb - rr) / (maxC - minC) + 2;
+        else h = (rr - gg) / (maxC - minC) + 4;
+        sp = Math.min(5, Math.floor(h));
+      }
+      this.species[idx] = sp;
+      this.agentHeading[idx] = Math.atan2(this.ty[idx] - syVal, this.tx[idx] - sxVal);
     }
+
+    this._seedConwayFromSource();
+    this.trailMap.fill(0);
 
     this.resetPhysics(0);
     this.colorsDirty = true;
@@ -553,6 +676,64 @@ export class MorphRenderer {
     this.colorsDirty = false;
   }
 
+  _seedConwayFromSource() {
+    const L = this.lifeSize;
+    this.lifeGrid.fill(0);
+    this.lifeAge.fill(0);
+    this.lifeAccum = 0;
+    if (!this.count) return;
+
+    // Seed Conway's Game of Life from bright/contrasting pixels of the source image
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const gx = Math.min(L - 1, (this.sx[i] * L) | 0);
+      const gy = Math.min(L - 1, (this.sy[i] * L) | 0);
+      const c3 = i * 3;
+      const lum = 0.299 * this.srcRgb[c3] + 0.587 * this.srcRgb[c3 + 1] + 0.114 * this.srcRgb[c3 + 2];
+      // Threshold + checker hash creates lively glider/colony soup
+      if ((lum > 0.35 && lum < 0.78) || this.seeds[i] > 0.76) {
+        const cell = gy * L + gx;
+        this.lifeGrid[cell] = 1;
+        this.lifeAge[cell] = 1.0;
+      }
+    }
+  }
+
+  _stepConway() {
+    const L = this.lifeSize;
+    const grid = this.lifeGrid;
+    const next = this.lifeNext;
+    const age = this.lifeAge;
+    let aliveTotal = 0;
+
+    for (let y = 0; y < L; y++) {
+      const ym = ((y - 1 + L) % L) * L;
+      const y0 = y * L;
+      const yp = ((y + 1) % L) * L;
+      for (let x = 0; x < L; x++) {
+        const xm = (x - 1 + L) % L;
+        const xp = (x + 1) % L;
+        const n =
+          grid[ym + xm] + grid[ym + x] + grid[ym + xp] +
+          grid[y0 + xm] +                grid[y0 + xp] +
+          grid[yp + xm] + grid[yp + x] + grid[yp + xp];
+        const idx = y0 + x;
+        const alive = grid[idx] ? (n === 2 || n === 3 ? 1 : 0) : (n === 3 ? 1 : 0);
+        next[idx] = alive;
+        aliveTotal += alive;
+        age[idx] = alive ? Math.min(1.0, age[idx] + 0.35) : age[idx] * 0.82;
+      }
+    }
+
+    // Swap grids
+    this.lifeGrid = next;
+    this.lifeNext = grid;
+
+    // Reseed a few gliders if population gets low
+    if (aliveTotal < 80) {
+      this._seedConwayFromSource();
+    }
+  }
+
   resetPhysics(progress = 0) {
     if (!this.count) return;
     const u = easeInOutCubic(clamp01(progress));
@@ -561,7 +742,10 @@ export class MorphRenderer {
       this.physY[i] = this.sy[i] + (this.ty[i] - this.sy[i]) * u;
       this.physVx[i] = 0;
       this.physVy[i] = 0;
+      this.agentHeading[i] = Math.atan2(this.ty[i] - this.sy[i], this.tx[i] - this.sx[i]);
     }
+    this.trailMap.fill(0);
+    this._seedConwayFromSource();
     this.lastFluidProgress = progress;
   }
 
@@ -600,6 +784,42 @@ export class MorphRenderer {
         break;
       case 'evolution':
         this._computeLiveEvolution(progress);
+        break;
+      case 'blackhole':
+        this._computeBlackHole(progress);
+        break;
+      case 'magnetic':
+        this._computeMagneticField(progress);
+        break;
+      case 'flocking':
+        this._computeMurmuration(progress);
+        break;
+      case 'explosion':
+        this._computeSupernova(progress);
+        break;
+      case 'quantum':
+        this._computeQuantumTeleport(progress);
+        break;
+      case 'origami':
+        this._computeRibbonFold(progress);
+        break;
+      case 'matrix':
+        this._computeMatrixRain(progress);
+        break;
+      case 'elastic':
+        this._computeElasticSlingshot(progress);
+        break;
+      case 'particlelife':
+        this._computeParticleLife(progress, dtSec, isPlaying);
+        break;
+      case 'conway':
+        this._computeConwayLife(progress, dtSec, isPlaying);
+        break;
+      case 'physarum':
+        this._computePhysarumSlime(progress, dtSec, isPlaying);
+        break;
+      case 'mitosis':
+        this._computeMitosis(progress, dtSec, isPlaying);
         break;
       case 'direct':
       default:
@@ -940,6 +1160,640 @@ export class MorphRenderer {
       pos[i2] = ax + (bx - ax) * frac;
       pos[i2 + 1] = ay + (by - ay) * frac;
       scl[i] = a === b ? 1.0 : 1.0 + 0.25 * Math.sin(Math.PI * frac);
+    }
+  }
+
+  /**
+   * 9. Black Hole Singularity (Astrophysics)
+   * Pulls moving pixels inward toward a central event horizon with relativistic
+   * angular velocity (faster near the core!), then slingshots them out to target.
+   */
+  _computeBlackHole(t) {
+    const u = easeInOutCubic(t);
+    const pull = Math.pow(Math.sin(Math.PI * t), 1.45);
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const bx = sx[i] + (tx[i] - sx[i]) * u;
+      const by = sy[i] + (ty[i] - sy[i]) * u;
+
+      const rx = bx - 0.5;
+      const ry = by - 0.5;
+      const r = Math.hypot(rx, ry) + 0.0001;
+      const baseAngle = Math.atan2(ry, rx);
+
+      // Contract toward an accretion ring (r ~ 0.07..0.16) at peak gravity
+      const ringR = 0.055 + seeds[i] * 0.11;
+      const newR = r * (1 - pull * 0.82) + ringR * (pull * 0.82);
+
+      // Keplerian/relativistic spin: inner orbits whip around much faster
+      const spin = pull * (2.6 + 1.8 / (r + 0.18));
+      const angle = baseAngle + spin;
+
+      const i2 = i << 1;
+      pos[i2] = 0.5 + Math.cos(angle) * newR;
+      pos[i2 + 1] = 0.5 + Math.sin(angle) * newR;
+      // Gravitational lensing scale pulse near the ring
+      scl[i] = 1.0 + 0.35 * pull * (1 - Math.min(1, r * 1.4));
+    }
+  }
+
+  /**
+   * 10. Magnetic Field Lines (Electromagnetism Dipole)
+   * Curves pixel trajectories along dipole field loops between a left/right
+   * north–south magnetic axis.
+   */
+  _computeMagneticField(t) {
+    const u = easeInOutQuint(t);
+    const env = Math.sin(Math.PI * t);
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const bx = sx[i] + (tx[i] - sx[i]) * u;
+      const by = sy[i] + (ty[i] - sy[i]) * u;
+
+      // Dipole magnetic field B(r) around poles at (0.28, 0.5) and (0.72, 0.5)
+      const dx1 = bx - 0.28, dy1 = by - 0.5;
+      const dx2 = bx - 0.72, dy2 = by - 0.5;
+      const r1 = dx1 * dx1 + dy1 * dy1 + 0.045;
+      const r2 = dx2 * dx2 + dy2 * dy2 + 0.045;
+
+      const fx = dx1 / r1 - dx2 / r2;
+      const fy = dy1 / r1 - dy2 / r2;
+      const mag = Math.hypot(fx, fy) + 0.001;
+
+      // Arch outward along the field vector + subtle harmonic hum
+      const arch = 0.075 * env * Math.sin((bx + by) * 6.28318);
+      const i2 = i << 1;
+      pos[i2] = clamp01(bx + (fx / mag) * arch);
+      pos[i2 + 1] = clamp01(by + (fy / mag) * arch);
+      scl[i] = 1.0 + 0.16 * env;
+    }
+  }
+
+  /**
+   * 11. Murmuration Boids (Emergent Flock Ribbons)
+   * Pixels join coherent sinusoidal bird-flock streams that bank and weave
+   * across the sky in sweeping aerial arcs.
+   */
+  _computeMurmuration(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      // Assign pixel to one of 5 coherent murmuration flock streams by spatial band
+      const flockId = ((Math.floor(sx[i] * 3) + Math.floor(sy[i] * 3)) % 5);
+      const delay = flockId * 0.065 + seeds[i] * 0.04;
+      const localT = clamp01((t - delay) / (1.0 - delay));
+      const u = easeInOutCubic(localT);
+      const env = Math.sin(Math.PI * localT);
+
+      const bx = sx[i] + (tx[i] - sx[i]) * u;
+      const by = sy[i] + (ty[i] - sy[i]) * u;
+
+      // Sweeping figure-8 / banking flock wave
+      const phase = flockId * 1.2566 + localT * 5.2;
+      const waveX = Math.sin(phase + by * 4.5) * 0.085 * env;
+      const waveY = Math.cos(phase * 1.3 + bx * 4.5) * 0.075 * env;
+
+      const i2 = i << 1;
+      pos[i2] = clamp01(bx + waveX);
+      pos[i2 + 1] = clamp01(by + waveY);
+      scl[i] = 1.0 + 0.18 * env;
+    }
+  }
+
+  /**
+   * 12. Supernova Shockwave (Ballistic Blast & Implosion)
+   * Blasts pixels radially outward from center with ballistic momentum,
+   * then reverses gravity to implode cleanly into the target.
+   */
+  _computeSupernova(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const rx = sx[i] - 0.5;
+      const ry = sy[i] - 0.5;
+      const dist = Math.hypot(rx, ry) + 0.001;
+
+      // Shockwave expands from center outward
+      const delay = Math.min(0.24, dist * 0.34);
+      const localT = clamp01((t - delay) / (1.0 - delay));
+
+      const blastPower = 0.22 + seeds[i] * 0.32;
+      const dirX = rx / dist;
+      const dirY = ry / dist;
+      const apexX = clamp01(sx[i] + dirX * blastPower);
+      const apexY = clamp01(sy[i] + dirY * blastPower);
+
+      let x, y;
+      if (localT < 0.42) {
+        // Explosive outward deceleration (easeOutCubic)
+        const p = localT / 0.42;
+        const e = 1 - Math.pow(1 - p, 3);
+        x = sx[i] + (apexX - sx[i]) * e;
+        y = sy[i] + (apexY - sy[i]) * e;
+      } else {
+        // Magnetic implosion into target
+        const p = (localT - 0.42) / 0.58;
+        const e = easeInOutCubic(p);
+        x = apexX + (tx[i] - apexX) * e;
+        y = apexY + (ty[i] - apexY) * e;
+      }
+
+      const i2 = i << 1;
+      pos[i2] = x;
+      pos[i2 + 1] = y;
+      scl[i] = 1.0 + 0.45 * Math.sin(Math.PI * localT);
+    }
+  }
+
+  /**
+   * 13. Quantum Teleport (Heisenberg Uncertainty & Scanline Quanta)
+   * Pixels jitter in quantized horizontal probability bands, phase-jump to
+   * their target coordinates, and collapse back to sharp eigenstates.
+   */
+  _computeQuantumTeleport(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+
+    // Quantize time slightly for crisp quantum flicker feel
+    const qStep = Math.floor(t * 28);
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      // Each pixel teleports at its own staggered quantum threshold
+      const jumpPoint = 0.22 + seeds[i] * 0.56;
+      const env = Math.sin(Math.PI * t);
+
+      // Deterministic high-frequency hash for quantum jitter
+      const hash = Math.sin(i * 12.9898 + qStep * 78.233) * 43758.5453;
+      const jitter = (hash - Math.floor(hash)) - 0.5;
+
+      const nearJump = Math.exp(-Math.pow((t - jumpPoint) * 7.5, 2));
+      const baseX = t < jumpPoint ? sx[i] : tx[i];
+      const baseY = t < jumpPoint ? sy[i] : ty[i];
+
+      // Horizontal scanline phase smear right around the teleport instant
+      const i2 = i << 1;
+      pos[i2] = clamp01(baseX + jitter * 0.24 * nearJump);
+      pos[i2 + 1] = clamp01(baseY + (seeds[i] - 0.5) * 0.04 * nearJump);
+      scl[i] = 1.0 + 0.55 * nearJump + 0.08 * env;
+    }
+  }
+
+  /**
+   * 14. 3D Ribbon Fold (Mechanical Split-Flap / Origami Strips)
+   * Slices the image into horizontal ribbons that flip 180° in 3D perspective
+   * in a staggered cascade while pixels glide along the turning strips.
+   */
+  _computeRibbonFold(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty;
+    const numRibbons = 10;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const ribbonIdx = Math.min(numRibbons - 1, Math.floor(sy[i] * numRibbons));
+      const delay = (ribbonIdx / numRibbons) * 0.34;
+      const localT = clamp01((t - delay) / (1.0 - delay));
+      const u = easeInOutCubic(localT);
+
+      const bx = sx[i] + (tx[i] - sx[i]) * u;
+      const by = sy[i] + (ty[i] - sy[i]) * u;
+
+      // Ribbon center Y and local offset inside the ribbon
+      const ribbonCenterY = (ribbonIdx + 0.5) / numRibbons;
+      const localOffsetY = by - ribbonCenterY;
+
+      // Rotate ribbon 180 degrees around its horizontal midline
+      const angle = localT * Math.PI;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const persp = 1.0 / (1.0 - sinA * 0.26);
+
+      const i2 = i << 1;
+      pos[i2] = 0.5 + (bx - 0.5) * persp;
+      pos[i2 + 1] = clamp01(ribbonCenterY + localOffsetY * Math.abs(cosA) * persp);
+      scl[i] = Math.max(0.45, Math.abs(cosA) * persp);
+    }
+  }
+
+  /**
+   * 15. Matrix Rain Cascade (Digital Column Streams)
+   * Columns detach at staggered hashes and stream downward in digital rain
+   * before wrapping/rising smoothly into the target image.
+   */
+  _computeMatrixRain(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+    const cols = 32;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const col = Math.floor(sx[i] * cols);
+      const colHash = Math.sin(col * 91.7 + 13.3) * 0.5 + 0.5;
+      const delay = colHash * 0.28;
+      const localT = clamp01((t - delay) / (1.0 - delay));
+      const u = easeInOutCubic(localT);
+      const env = Math.sin(Math.PI * localT);
+
+      // Vertical rain streak drop before locking into target Y
+      const rainDrop = env * (0.28 + seeds[i] * 0.22);
+      let y = sy[i] + (ty[i] - sy[i]) * u + rainDrop;
+      // Soft wrap around bottom -> top like falling digital rain
+      if (y > 1.0) y = y - 1.0;
+
+      const i2 = i << 1;
+      pos[i2] = sx[i] + (tx[i] - sx[i]) * u;
+      pos[i2 + 1] = clamp01(y);
+      scl[i] = 1.0 + 0.14 * env;
+    }
+  }
+
+  /**
+   * 16. Elastic Slingshot (Anticipation Recoil + Damped Harmonic Spring)
+   * Pulls pixels backward in anticipation, then snaps them forward with
+   * spring overshoot oscillation into their target homes.
+   */
+  _computeElasticSlingshot(t) {
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+
+    for (let i = this.stationaryCount; i < this.count; i++) {
+      const delay = seeds[i] * 0.18;
+      const localT = clamp01((t - delay) / (1.0 - delay));
+
+      let p;
+      if (localT < 0.22) {
+        // Anticipation pull-back (-0.18)
+        const k = localT / 0.22;
+        p = -0.18 * Math.sin(k * Math.PI * 0.5);
+      } else {
+        // Snappy damped harmonic spring from -0.18 -> 1.0 with overshoot
+        const k = (localT - 0.22) / 0.78;
+        const decay = Math.exp(-5.8 * k);
+        const osc = Math.cos(k * Math.PI * 3.5);
+        p = 1.0 - 1.18 * decay * osc;
+        // Ensure exact 1.0 at localT = 1
+        if (k > 0.92) {
+          const snap = (k - 0.92) / 0.08;
+          p = p * (1 - snap) + 1.0 * snap;
+        }
+      }
+
+      const i2 = i << 1;
+      pos[i2] = clamp01(sx[i] + (tx[i] - sx[i]) * p);
+      pos[i2 + 1] = clamp01(sy[i] + (ty[i] - sy[i]) * p);
+      scl[i] = 1.0 + 0.16 * Math.sin(Math.PI * localT);
+    }
+  }
+
+  /**
+   * 17. Particle Life (Multi-Species Asymmetric Attraction / Repulsion)
+   * 6 color-based species interact via an asymmetric 6x6 matrix on a fast
+   * spatial grid: short-range core repulsion + medium-range species chasing/fleeing.
+   */
+  _computeParticleLife(t, dtSec, isPlaying) {
+    const start = this.stationaryCount;
+    const count = this.count;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty;
+    const px = this.physX, py = this.physY, vx = this.physVx, vy = this.physVy;
+    const species = this.species;
+
+    const jump = Math.abs(t - this.lastFluidProgress);
+    if (!isPlaying || jump > 0.06 || t <= 0.002 || t >= 0.998) {
+      const u = easeInOutCubic(t);
+      const env = Math.sin(Math.PI * t);
+      for (let i = start; i < count; i++) {
+        const sp = species[i];
+        const angle = sp * 1.0472 + t * 4.2 + (sx[i] + sy[i]) * 3.14;
+        const amp = 0.055 * env;
+        const fx = clamp01(sx[i] + (tx[i] - sx[i]) * u + Math.cos(angle) * amp);
+        const fy = clamp01(sy[i] + (ty[i] - sy[i]) * u + Math.sin(angle) * amp);
+        px[i] = fx; py[i] = fy; vx[i] = 0; vy[i] = 0;
+        const i2 = i << 1;
+        pos[i2] = fx; pos[i2 + 1] = fy;
+        scl[i] = 1.0 + 0.14 * env;
+      }
+      this.lastFluidProgress = t;
+      return;
+    }
+
+    const dt = Math.min(0.032, Math.max(0.008, dtSec));
+    const G = this.plGridSize;
+    const cCount = this.plCellSpeciesCount;
+    const cSumX = this.plCellSumX;
+    const cSumY = this.plCellSumY;
+    cCount.fill(0);
+    cSumX.fill(0);
+    cSumY.fill(0);
+
+    // 1. Bin moving pixels by (grid cell, species) in O(N)
+    for (let i = start; i < count; i++) {
+      let gx = (px[i] * G) | 0;
+      let gy = (py[i] * G) | 0;
+      if (gx < 0) gx = 0; else if (gx >= G) gx = G - 1;
+      if (gy < 0) gy = 0; else if (gy >= G) gy = G - 1;
+      const slot = (gy * G + gx) * 6 + species[i];
+      cCount[slot]++;
+      cSumX[slot] += px[i];
+      cSumY[slot] += py[i];
+    }
+
+    const u = easeInOutCubic(t);
+    const env = Math.sin(Math.PI * t);
+    const matrix = this.speciesMatrix;
+    const springK = 10.0 + 44.0 * (1 - env);
+    const bioK = 1.15 * env;
+    const damping = Math.pow(0.05, dt);
+    const endSnap = t > 0.86 ? easeInOutCubic((t - 0.86) / 0.14) : t < 0.06 ? easeInOutCubic((0.06 - t) / 0.06) : 0;
+
+    // 2. Apply asymmetric species forces across 3x3 neighborhood + core repulsion
+    for (let i = start; i < count; i++) {
+      const goalX = sx[i] + (tx[i] - sx[i]) * u;
+      const goalY = sy[i] + (ty[i] - sy[i]) * u;
+      let ax = (goalX - px[i]) * springK;
+      let ay = (goalY - py[i]) * springK;
+
+      if (bioK > 0.01) {
+        const mySp = species[i];
+        const row = matrix[mySp];
+        let gx = (px[i] * G) | 0;
+        let gy = (py[i] * G) | 0;
+        if (gx < 0) gx = 0; else if (gx >= G) gx = G - 1;
+        if (gy < 0) gy = 0; else if (gy >= G) gy = G - 1;
+
+        for (let oy = -1; oy <= 1; oy++) {
+          const ny = gy + oy;
+          if (ny < 0 || ny >= G) continue;
+          for (let ox = -1; ox <= 1; ox++) {
+            const nx = gx + ox;
+            if (nx < 0 || nx >= G) continue;
+            const base = (ny * G + nx) * 6;
+            for (let sp = 0; sp < 6; sp++) {
+              const cnt = cCount[base + sp];
+              if (cnt === 0) continue;
+              const cx = cSumX[base + sp] / cnt;
+              const cy = cSumY[base + sp] / cnt;
+              const dx = cx - px[i];
+              const dy = cy - py[i];
+              const dist = Math.hypot(dx, dy) + 0.006;
+
+              // Strong short-range steric repulsion + medium-range species matrix force
+              let f;
+              if (dist < 0.022) {
+                f = -1.6 * (1.0 - dist / 0.022);
+              } else {
+                f = row[sp] * (1.0 - Math.min(1.0, dist / 0.095));
+              }
+              const weight = Math.min(2.5, cnt * 0.12) * bioK;
+              ax += (dx / dist) * f * weight;
+              ay += (dy / dist) * f * weight;
+            }
+          }
+        }
+      }
+
+      vx[i] = (vx[i] + ax * dt) * damping;
+      vy[i] = (vy[i] + ay * dt) * damping;
+      px[i] = clamp01(px[i] + vx[i] * dt);
+      py[i] = clamp01(py[i] + vy[i] * dt);
+
+      const i2 = i << 1;
+      pos[i2] = px[i] + (goalX - px[i]) * endSnap;
+      pos[i2 + 1] = py[i] + (goalY - py[i]) * endSnap;
+      scl[i] = 1.0 + 0.14 * env;
+    }
+
+    this.lastFluidProgress = t;
+  }
+
+  /**
+   * 18. Conway's Game of Life (B3/S23 Cellular Automaton Transfer)
+   * Living Game of Life cells pulse and propel pixels across the canvas in
+   * expanding biological waves; cells born along the frontier trigger motion.
+   */
+  _computeConwayLife(t, dtSec, isPlaying) {
+    const start = this.stationaryCount;
+    const count = this.count;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty;
+    const L = this.lifeSize;
+
+    // Step Conway's Game of Life at ~14 generations/sec while playing
+    if (isPlaying && t > 0.01 && t < 0.99) {
+      this.lifeAccum += dtSec;
+      while (this.lifeAccum >= 0.07) {
+        this.lifeAccum -= 0.07;
+        this._stepConway();
+      }
+    } else if (t <= 0.005) {
+      this._seedConwayFromSource();
+    }
+
+    const lifeAge = this.lifeAge;
+    const lifeGrid = this.lifeGrid;
+    const env = Math.sin(Math.PI * t);
+
+    for (let i = start; i < count; i++) {
+      const gx = Math.min(L - 1, (sx[i] * L) | 0);
+      const gy = Math.min(L - 1, (sy[i] * L) | 0);
+      const cell = gy * L + gx;
+      const aliveVal = lifeAge[cell]; // 0..1 smooth cell vitality
+
+      // Living cells accelerate ahead of dead cells, creating organic Game of Life waves!
+      const waveBoost = aliveVal * 0.28 * env;
+      const localT = clamp01(t + waveBoost - 0.14 * env);
+      const u = easeInOutCubic(localT);
+
+      // Compute local cellular gradient so pixels ride along living wavefronts
+      const gxR = (gx + 1) % L;
+      const gyD = (gy + 1) % L;
+      const gradX = lifeAge[gy * L + gxR] - aliveVal;
+      const gradY = lifeAge[gyD * L + gx] - aliveVal;
+
+      const i2 = i << 1;
+      pos[i2] = clamp01(sx[i] + (tx[i] - sx[i]) * u + gradX * 0.032 * env);
+      pos[i2 + 1] = clamp01(sy[i] + (ty[i] - sy[i]) * u + gradY * 0.032 * env);
+      scl[i] = 1.0 + (lifeGrid[cell] ? 0.34 : 0.05) * env;
+    }
+  }
+
+  /**
+   * 19. Slime Mold (Physarum Chemotaxis Network)
+   * Agents deposit pheromones onto a diffusing 96x96 trail map and steer
+   * toward the strongest nearby scent while homing toward the target image.
+   */
+  _computePhysarumSlime(t, dtSec, isPlaying) {
+    const start = this.stationaryCount;
+    const count = this.count;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty;
+    const px = this.physX, py = this.physY, heading = this.agentHeading;
+    const M = this.trailSize;
+    const trail = this.trailMap;
+
+    const jump = Math.abs(t - this.lastFluidProgress);
+    if (!isPlaying || jump > 0.06 || t <= 0.002 || t >= 0.998) {
+      const u = easeInOutCubic(t);
+      const env = Math.sin(Math.PI * t);
+      for (let i = start; i < count; i++) {
+        // Branching organic vein curves when scrubbed
+        const bx = sx[i] + (tx[i] - sx[i]) * u;
+        const by = sy[i] + (ty[i] - sy[i]) * u;
+        const vein = Math.sin(bx * 18.0 + Math.cos(by * 14.0) * 2.2) * 0.025 * env;
+        const fx = clamp01(bx + vein);
+        const fy = clamp01(by - vein * 0.7);
+        px[i] = fx; py[i] = fy;
+        heading[i] = Math.atan2(ty[i] - fy, tx[i] - fx);
+        const i2 = i << 1;
+        pos[i2] = fx; pos[i2 + 1] = fy;
+        scl[i] = 1.0 + 0.12 * env;
+      }
+      if (t <= 0.005) trail.fill(0);
+      this.lastFluidProgress = t;
+      return;
+    }
+
+    const dt = Math.min(0.032, Math.max(0.008, dtSec));
+    const env = Math.sin(Math.PI * t);
+    const u = easeInOutCubic(t);
+    const endSnap = t > 0.85 ? easeInOutCubic((t - 0.85) / 0.15) : t < 0.06 ? easeInOutCubic((0.06 - t) / 0.06) : 0;
+
+    // 1. Diffuse & decay pheromone trail map (fast 3x3 box blur + evaporation)
+    const next = this.trailNext;
+    for (let y = 0; y < M; y++) {
+      const ym = Math.max(0, y - 1) * M;
+      const y0 = y * M;
+      const yp = Math.min(M - 1, y + 1) * M;
+      for (let x = 0; x < M; x++) {
+        const xm = Math.max(0, x - 1);
+        const xp = Math.min(M - 1, x + 1);
+        const avg = (
+          trail[ym + xm] + trail[ym + x] + trail[ym + xp] +
+          trail[y0 + xm] + trail[y0 + x] + trail[y0 + xp] +
+          trail[yp + xm] + trail[yp + x] + trail[yp + xp]
+        ) * 0.111111;
+        next[y0 + x] = avg * 0.88;
+      }
+    }
+    this.trailMap = next;
+    this.trailNext = trail;
+    const curTrail = this.trailMap;
+
+    const sensorDist = 0.032;
+    const sensorAngle = 0.55;
+    const turnSpeed = 5.5 * dt;
+    const moveSpeed = (0.34 * env + 0.05) * dt;
+
+    // 2. Sense pheromones (Left / Center / Right) + blend toward target heading + deposit trail
+    for (let i = start; i < count; i++) {
+      const x = px[i], y = py[i];
+      let ang = heading[i];
+
+      const sampleT = (a) => {
+        const sxp = Math.min(M - 1, Math.max(0, ((x + Math.cos(a) * sensorDist) * M) | 0));
+        const syp = Math.min(M - 1, Math.max(0, ((y + Math.sin(a) * sensorDist) * M) | 0));
+        return curTrail[syp * M + sxp];
+      };
+
+      const fl = sampleT(ang - sensorAngle);
+      const fc = sampleT(ang);
+      const fr = sampleT(ang + sensorAngle);
+
+      if (fl > fc && fl > fr) ang -= turnSpeed;
+      else if (fr > fc && fr > fl) ang += turnSpeed;
+
+      // Gently steer heading toward moving goal along source->target path
+      const goalX = sx[i] + (tx[i] - sx[i]) * u;
+      const goalY = sy[i] + (ty[i] - sy[i]) * u;
+      const targetAng = Math.atan2(goalY - y, goalX - x);
+      let diff = targetAng - ang;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      ang += diff * Math.min(1.0, (2.8 + 6.5 * (1 - env)) * dt);
+      heading[i] = ang;
+
+      // Advance agent + spring pull to goal so it never drifts away
+      const nx = clamp01(x + Math.cos(ang) * moveSpeed + (goalX - x) * (4.5 * dt));
+      const ny = clamp01(y + Math.sin(ang) * moveSpeed + (goalY - y) * (4.5 * dt));
+      px[i] = nx;
+      py[i] = ny;
+
+      // Deposit pheromone
+      const txp = Math.min(M - 1, Math.max(0, (nx * M) | 0));
+      const typ = Math.min(M - 1, Math.max(0, (ny * M) | 0));
+      const idx = typ * M + txp;
+      curTrail[idx] = Math.min(1.0, curTrail[idx] + 0.18);
+
+      const i2 = i << 1;
+      pos[i2] = nx + (goalX - nx) * endSnap;
+      pos[i2 + 1] = ny + (goalY - ny) * endSnap;
+      scl[i] = 1.0 + 0.14 * env;
+    }
+
+    this.lastFluidProgress = t;
+  }
+
+  /**
+   * 20. Cellular Mitosis & Strong Core Repulsion
+   * Groups pixels into soft organic cell colonies that pinch, divide via
+   * mitosis, and strongly repel neighboring cells so pixels flow like living tissue.
+   */
+  _computeMitosis(t, dtSec, isPlaying) {
+    const start = this.stationaryCount;
+    const count = this.count;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const sx = this.sx, sy = this.sy, tx = this.tx, ty = this.ty, seeds = this.seeds;
+    const u = easeInOutCubic(t);
+    const env = Math.sin(Math.PI * t);
+
+    // 4x4 grid of organic biological colonies that pinch & split into daughter cells
+    const cols = 4;
+    for (let i = start; i < count; i++) {
+      const cxIdx = Math.min(cols - 1, Math.floor(sx[i] * cols));
+      const cyIdx = Math.min(cols - 1, Math.floor(sy[i] * cols));
+      const cellCenterX = (cxIdx + 0.5) / cols;
+      const cellCenterY = (cyIdx + 0.5) / cols;
+
+      // Which daughter nucleus does this pixel belong to during mitosis?
+      const daughter = seeds[i] < 0.5 ? -1 : 1;
+      const splitAngle = (cxIdx * 1.7 + cyIdx * 2.3);
+
+      // Phase 1: Contract into mother cell membrane; Phase 2: Pinch & split into 2 daughter nuclei
+      const contract = Math.sin(Math.PI * clamp01(t * 1.6)) * 0.38;
+      const splitOffset = Math.sin(Math.PI * t) * 0.068 * daughter;
+
+      const ox = (sx[i] - cellCenterX) * (1 - contract);
+      const oy = (sy[i] - cellCenterY) * (1 - contract);
+
+      const bioX = cellCenterX + ox + Math.cos(splitAngle) * splitOffset;
+      const bioY = cellCenterY + oy + Math.sin(splitAngle) * splitOffset;
+
+      // Blend smoothly from dividing source cell -> target position with soft membrane repulsion
+      const bx = bioX + (tx[i] - bioX) * u;
+      const by = bioY + (ty[i] - bioY) * u;
+
+      // Short-range organic membrane wobble
+      const wobble = 0.018 * env;
+      const i2 = i << 1;
+      pos[i2] = clamp01(bx + Math.cos(seeds[i] * 6.28318 + t * 6.0) * wobble);
+      pos[i2 + 1] = clamp01(by + Math.sin(seeds[i] * 6.28318 + t * 6.0) * wobble);
+      scl[i] = 1.0 + 0.22 * env;
     }
   }
 

@@ -47,9 +47,10 @@
         <section class="panel-section">
           <div class="section-header">
             <h2>Images</h2>
-            <button class="btn-link" id="btnSwapImages" title="Swap source and target images">
-              ⇅ Swap
-            </button>
+            <div class="header-links">
+              <button class="btn-link" id="btnRandomPair" title="Pick a random pair of presets">🎲 Random</button>
+              <button class="btn-link" id="btnSwapImages" title="Swap source and target images">⇅ Swap</button>
+            </div>
           </div>
 
           <!-- Source Upload Card -->
@@ -84,6 +85,15 @@
                 <select class="select-sm" id="targetPresetSelect" aria-label="Target preset"></select>
               </div>
             </div>
+          </div>
+
+          <!-- Recent Uploads Library (Cached in IndexedDB) -->
+          <div class="library-box" id="libraryBox" hidden>
+            <div class="library-header">
+              <span class="library-title">Recent Uploads (<span id="libraryCount">0</span>/12)</span>
+              <button class="btn-link btn-link-muted" id="btnClearLibrary" title="Clear saved uploads">Clear</button>
+            </div>
+            <div class="library-grid" id="libraryGrid"></div>
           </div>
         </section>
 
@@ -267,7 +277,7 @@
         <section class="panel-section">
           <div class="section-header">
             <h2>Animation Styles</h2>
-            <span class="tiny-note">Switch live</span>
+            <span class="tiny-note">20 modes</span>
           </div>
           <div class="mode-list" id="modeList"></div>
         </section>
