@@ -1,0 +1,632 @@
+import { PRESETS, getPresetCanvas } from './presets.js';
+import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
+import { MorphRenderer, ANIMATION_MODES } from './renderer.js';
+
+// DOM Elements
+const canvas = document.getElementById('morphCanvas');
+const canvasFrame = document.getElementById('canvasFrame');
+const solveOverlay = document.getElementById('solveOverlay');
+const solveStage = document.getElementById('solveStage');
+const solveProgressFill = document.getElementById('solveProgressFill');
+const solvePct = document.getElementById('solvePct');
+const recordBadge = document.getElementById('recordBadge');
+
+const statPixels = document.getElementById('statPixels');
+const statMoved = document.getElementById('statMoved');
+const statTime = document.getElementById('statTime');
+const statError = document.getElementById('statError');
+
+const sourceDropZone = document.getElementById('sourceDropZone');
+const targetDropZone = document.getElementById('targetDropZone');
+const sourceFileInput = document.getElementById('sourceFileInput');
+const targetFileInput = document.getElementById('targetFileInput');
+const sourceThumb = document.getElementById('sourceThumb');
+const targetThumb = document.getElementById('targetThumb');
+const sourceLabel = document.getElementById('sourceLabel');
+const targetLabel = document.getElementById('targetLabel');
+const btnUploadSource = document.getElementById('btnUploadSource');
+const btnUploadTarget = document.getElementById('btnUploadTarget');
+const sourcePresetSelect = document.getElementById('sourcePresetSelect');
+const targetPresetSelect = document.getElementById('targetPresetSelect');
+const btnSwapImages = document.getElementById('btnSwapImages');
+
+const algorithmSelect = document.getElementById('algorithmSelect');
+const resolutionSelect = document.getElementById('resolutionSelect');
+const resolutionBadge = document.getElementById('resolutionBadge');
+const subtlePresets = document.getElementById('subtlePresets');
+const proximitySlider = document.getElementById('proximitySlider');
+const proximityValue = document.getElementById('proximityValue');
+const moveThresholdSlider = document.getElementById('moveThresholdSlider');
+const moveThresholdValue = document.getElementById('moveThresholdValue');
+const qualitySelect = document.getElementById('qualitySelect');
+const cropModeSelect = document.getElementById('cropModeSelect');
+const btnRecompute = document.getElementById('btnRecompute');
+
+const btnPlayPause = document.getElementById('btnPlayPause');
+const btnRestart = document.getElementById('btnRestart');
+const btnFlipDir = document.getElementById('btnFlipDir');
+const btnLoop = document.getElementById('btnLoop');
+const timelineSlider = document.getElementById('timelineSlider');
+const timelinePct = document.getElementById('timelinePct');
+const speedSlider = document.getElementById('speedSlider');
+const speedValue = document.getElementById('speedValue');
+
+const modeList = document.getElementById('modeList');
+const shapeSegmented = document.getElementById('shapeSegmented');
+const trailsToggle = document.getElementById('trailsToggle');
+const colorAssistSlider = document.getElementById('colorAssistSlider');
+const colorAssistValue = document.getElementById('colorAssistValue');
+
+const btnExportPng = document.getElementById('btnExportPng');
+const btnRecordVideo = document.getElementById('btnRecordVideo');
+
+// Application State
+const renderer = new MorphRenderer(canvas);
+
+const state = {
+  sourceImage: null,
+  targetImage: null,
+  sourceName: 'Sunset Peaks',
+  targetName: 'Pop Portrait',
+  size: 128,
+  algorithm: 'genetic',
+  proximityWeight: 0.18,
+  moveThreshold: 0,
+  quality: 'balanced',
+  cropMode: 'cover',
+
+  // Playback
+  progress: 0,      // 0..1
+  direction: 1,     // 1 = source->target, -1 = target->source
+  isPlaying: true,
+  loop: true,
+  speed: 1.0,       // base duration ~3.4s at 1.0x
+  holdTimer: 0.6,   // brief pause at endpoints so user sees the crisp image
+  holdDuration: 0.85,
+
+  // Solver worker
+  worker: null,
+  jobId: 0,
+  isSolving: false,
+  hasData: false,
+
+  // Recording
+  isRecording: false,
+};
+
+// Populate Preset Dropdowns
+function initPresetsUI() {
+  for (const preset of PRESETS) {
+    const optS = document.createElement('option');
+    optS.value = preset.id;
+    optS.textContent = preset.name;
+    sourcePresetSelect.appendChild(optS);
+
+    const optT = document.createElement('option');
+    optT.value = preset.id;
+    optT.textContent = preset.name;
+    targetPresetSelect.appendChild(optT);
+  }
+  sourcePresetSelect.value = 'sunset';
+  targetPresetSelect.value = 'portrait';
+
+  state.sourceImage = getPresetCanvas('sunset');
+  state.targetImage = getPresetCanvas('portrait');
+  updateThumbnails();
+}
+
+function updateThumbnails() {
+  if (state.sourceImage) {
+    sourceThumb.src = renderThumbnailDataUrl(state.sourceImage, 160, state.cropMode);
+    sourceLabel.textContent = state.sourceName;
+  }
+  if (state.targetImage) {
+    targetThumb.src = renderThumbnailDataUrl(state.targetImage, 160, state.cropMode);
+    targetLabel.textContent = state.targetName;
+  }
+}
+
+// Populate Animation Mode Cards
+function initModeCards() {
+  modeList.innerHTML = '';
+  for (const m of ANIMATION_MODES) {
+    const btn = document.createElement('button');
+    btn.className = `mode-card${m.id === renderer.mode ? ' active' : ''}`;
+    btn.dataset.mode = m.id;
+    btn.innerHTML = `
+      <div class="mode-card-top">
+        <span class="mode-name">${m.name}</span>
+        <span class="mode-badge">${m.badge}</span>
+      </div>
+      <div class="mode-desc">${m.description}</div>
+    `;
+    btn.addEventListener('click', () => {
+      renderer.mode = m.id;
+      for (const el of modeList.querySelectorAll('.mode-card')) {
+        el.classList.toggle('active', el.dataset.mode === m.id);
+      }
+      renderer.clearCanvas();
+      renderer.resetPhysics(state.progress);
+      // If paused at an endpoint, kick off playback so user immediately sees the new animation!
+      if (!state.isPlaying) {
+        if (state.progress >= 0.99) {
+          state.progress = 0;
+          state.direction = 1;
+        }
+        setPlaying(true);
+      }
+      renderer.renderFrame(state.progress, 1 / 60, false);
+    });
+    modeList.appendChild(btn);
+  }
+}
+
+function setPlaying(playing) {
+  state.isPlaying = playing;
+  btnPlayPause.textContent = playing ? '⏸' : '▶';
+}
+
+function syncTimelineUI() {
+  const val = Math.round(state.progress * 1000);
+  timelineSlider.value = String(val);
+  timelinePct.textContent = `${Math.round(state.progress * 100)}%`;
+}
+
+// Upload & Drag-and-Drop Wiring
+function wireUploadZone(dropZone, fileInput, uploadBtn, presetSelect, isSource) {
+  const handleFile = async (file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    try {
+      const img = await loadImageFromFile(file);
+      const cleanName = file.name.replace(/\.[^.]+$/, '');
+      if (isSource) {
+        state.sourceImage = img;
+        state.sourceName = cleanName;
+      } else {
+        state.targetImage = img;
+        state.targetName = cleanName;
+      }
+      updateThumbnails();
+      triggerSolve();
+    } catch (err) {
+      alert('Could not load that image file. Please try a PNG, JPG, or WebP image.');
+    }
+  };
+
+  uploadBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    fileInput.click();
+  });
+
+  presetSelect.addEventListener('click', (e) => e.stopPropagation());
+  presetSelect.addEventListener('change', (e) => {
+    const id = e.target.value;
+    const preset = PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    const c = getPresetCanvas(id);
+    if (isSource) {
+      state.sourceImage = c;
+      state.sourceName = preset.name;
+    } else {
+      state.targetImage = c;
+      state.targetName = preset.name;
+    }
+    updateThumbnails();
+    triggerSolve();
+  });
+
+  dropZone.addEventListener('click', () => fileInput.click());
+
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files && fileInput.files[0]) {
+      handleFile(fileInput.files[0]);
+      fileInput.value = '';
+    }
+  });
+
+  dropZone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropZone.classList.add('dragover');
+  });
+  dropZone.addEventListener('dragleave', () => {
+    dropZone.classList.remove('dragover');
+  });
+  dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFile(e.dataTransfer.files[0]);
+    }
+  });
+}
+
+// Worker Orchestration
+function triggerSolve() {
+  if (!state.sourceImage || !state.targetImage) return;
+
+  if (state.worker) {
+    state.worker.terminate();
+  }
+
+  state.jobId++;
+  const currentJob = state.jobId;
+  state.isSolving = true;
+
+  solveOverlay.hidden = false;
+  solveStage.textContent = 'Sampling image grids…';
+  solveProgressFill.style.width = '4%';
+  solvePct.textContent = '4%';
+
+  const size = state.size;
+  const srcRgba = sampleImageToGrid(state.sourceImage, size, state.cropMode);
+  const dstRgba = sampleImageToGrid(state.targetImage, size, state.cropMode);
+
+  // Keep copies for the renderer after worker finishes
+  const srcCopy = new Uint8ClampedArray(srcRgba);
+  const dstCopy = new Uint8ClampedArray(dstRgba);
+
+  const worker = new Worker('./src/solverWorker.js');
+  state.worker = worker;
+
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    if (msg.jobId !== currentJob) return;
+
+    if (msg.type === 'progress') {
+      const pct = Math.round(msg.progress * 100);
+      solveStage.textContent = msg.stage;
+      solveProgressFill.style.width = `${pct}%`;
+      solvePct.textContent = `${pct}%`;
+    } else if (msg.type === 'done') {
+      state.isSolving = false;
+      state.hasData = true;
+      solveOverlay.hidden = true;
+
+      renderer.setData(size, srcCopy, dstCopy, msg.sourceToTarget, msg.snapshots);
+
+      statPixels.textContent = `${(size * size).toLocaleString()} px`;
+      const movedPct = Math.round((msg.movedCount / (size * size)) * 100);
+      statMoved.textContent = `Moved ${movedPct}%`;
+      statTime.textContent = `${msg.elapsedMs} ms`;
+      statError.textContent = `ΔRGB ${msg.avgColorError.toFixed(1)}`;
+
+      // Reset to Source and play smoothly into Target
+      state.progress = 0;
+      state.direction = 1;
+      state.holdTimer = 0.55;
+      renderer.clearCanvas();
+      renderer.resetPhysics(0);
+      renderer.renderFrame(0, 1 / 60, false);
+      syncTimelineUI();
+      setPlaying(true);
+    }
+  };
+
+  worker.onerror = (err) => {
+    console.error('Solver worker error:', err);
+    state.isSolving = false;
+    solveOverlay.hidden = true;
+  };
+
+  worker.postMessage(
+    {
+      jobId: currentJob,
+      size,
+      srcRgba,
+      dstRgba,
+      algorithm: state.algorithm,
+      proximityWeight: state.proximityWeight,
+      moveThreshold: state.moveThreshold,
+      quality: state.quality,
+    },
+    [srcRgba.buffer, dstRgba.buffer]
+  );
+}
+
+// Responsive Canvas Sizing
+function syncCanvasSize() {
+  const rect = canvasFrame.getBoundingClientRect();
+  if (rect.width > 0) {
+    renderer.resize(rect.width);
+    if (state.hasData) {
+      renderer.renderFrame(state.progress, 1 / 60, false);
+    }
+  }
+}
+
+window.addEventListener('resize', syncCanvasSize);
+
+// Controls Event Listeners
+btnSwapImages.addEventListener('click', () => {
+  const tmpImg = state.sourceImage;
+  const tmpName = state.sourceName;
+  const tmpPreset = sourcePresetSelect.value;
+
+  state.sourceImage = state.targetImage;
+  state.sourceName = state.targetName;
+  sourcePresetSelect.value = targetPresetSelect.value;
+
+  state.targetImage = tmpImg;
+  state.targetName = tmpName;
+  targetPresetSelect.value = tmpPreset;
+
+  updateThumbnails();
+  triggerSolve();
+});
+
+algorithmSelect.addEventListener('change', () => {
+  state.algorithm = algorithmSelect.value;
+  triggerSolve();
+});
+
+resolutionSelect.addEventListener('change', () => {
+  state.size = parseInt(resolutionSelect.value, 10);
+  resolutionBadge.textContent = `${state.size} × ${state.size}`;
+  triggerSolve();
+});
+
+function clearSubtlePresetHighlight() {
+  for (const el of subtlePresets.querySelectorAll('.chip-btn')) {
+    el.classList.remove('active');
+  }
+}
+
+subtlePresets.addEventListener('click', (e) => {
+  const btn = e.target.closest('.chip-btn');
+  if (!btn) return;
+  const prox = parseInt(btn.dataset.prox, 10);
+  const lock = parseInt(btn.dataset.lock, 10);
+
+  proximitySlider.value = String(prox);
+  proximityValue.textContent = `${prox}%`;
+  state.proximityWeight = prox / 100;
+
+  moveThresholdSlider.value = String(lock);
+  moveThresholdValue.textContent = `${lock}%`;
+  state.moveThreshold = lock / 100;
+
+  for (const el of subtlePresets.querySelectorAll('.chip-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  triggerSolve();
+});
+
+proximitySlider.addEventListener('input', () => {
+  proximityValue.textContent = `${proximitySlider.value}%`;
+  clearSubtlePresetHighlight();
+});
+proximitySlider.addEventListener('change', () => {
+  state.proximityWeight = parseInt(proximitySlider.value, 10) / 100;
+  triggerSolve();
+});
+
+moveThresholdSlider.addEventListener('input', () => {
+  moveThresholdValue.textContent = `${moveThresholdSlider.value}%`;
+  clearSubtlePresetHighlight();
+});
+moveThresholdSlider.addEventListener('change', () => {
+  state.moveThreshold = parseInt(moveThresholdSlider.value, 10) / 100;
+  triggerSolve();
+});
+
+qualitySelect.addEventListener('change', () => {
+  state.quality = qualitySelect.value;
+  triggerSolve();
+});
+
+cropModeSelect.addEventListener('change', () => {
+  state.cropMode = cropModeSelect.value;
+  updateThumbnails();
+  triggerSolve();
+});
+
+btnRecompute.addEventListener('click', triggerSolve);
+
+// Transport Controls
+btnPlayPause.addEventListener('click', () => {
+  if (!state.hasData) return;
+  if (!state.isPlaying && !state.loop) {
+    if (state.direction === 1 && state.progress >= 0.999) state.progress = 0;
+    if (state.direction === -1 && state.progress <= 0.001) state.progress = 1;
+  }
+  state.holdTimer = 0;
+  setPlaying(!state.isPlaying);
+});
+
+btnRestart.addEventListener('click', () => {
+  state.progress = 0;
+  state.direction = 1;
+  state.holdTimer = 0.25;
+  renderer.clearCanvas();
+  renderer.resetPhysics(0);
+  syncTimelineUI();
+  renderer.renderFrame(0, 1 / 60, false);
+  setPlaying(true);
+});
+
+btnFlipDir.addEventListener('click', () => {
+  state.direction *= -1;
+  state.holdTimer = 0;
+  if (!state.isPlaying) setPlaying(true);
+});
+
+btnLoop.addEventListener('click', () => {
+  state.loop = !state.loop;
+  btnLoop.classList.toggle('active', state.loop);
+});
+
+timelineSlider.addEventListener('input', () => {
+  state.progress = parseInt(timelineSlider.value, 10) / 1000;
+  state.holdTimer = 0;
+  setPlaying(false);
+  syncTimelineUI();
+  if (state.hasData) {
+    renderer.renderFrame(state.progress, 1 / 60, false);
+  }
+});
+
+speedSlider.addEventListener('input', () => {
+  state.speed = parseInt(speedSlider.value, 10) / 100;
+  speedValue.textContent = `${state.speed.toFixed(1)}×`;
+});
+
+// Visual Controls
+shapeSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  renderer.shape = btn.dataset.shape;
+  for (const el of shapeSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  if (state.hasData) renderer.renderFrame(state.progress, 1 / 60, false);
+});
+
+trailsToggle.addEventListener('change', () => {
+  renderer.trails = trailsToggle.checked;
+  if (!renderer.trails) renderer.clearCanvas();
+});
+
+colorAssistSlider.addEventListener('input', () => {
+  const val = parseInt(colorAssistSlider.value, 10);
+  colorAssistValue.textContent = `${val}%`;
+  renderer.colorAssist = val / 100;
+  renderer.colorsDirty = true;
+  if (state.hasData) renderer.renderFrame(state.progress, 1 / 60, false);
+});
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    btnPlayPause.click();
+  } else if (e.key === 'r' || e.key === 'R') {
+    btnRestart.click();
+  }
+});
+
+// Export PNG Snapshot
+btnExportPng.addEventListener('click', () => {
+  if (!state.hasData) return;
+  renderer.renderFrame(state.progress, 1 / 60, false);
+  const link = document.createElement('a');
+  link.download = `imagemorph-${renderer.mode}-${Math.round(state.progress * 100)}pct.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+});
+
+// Record WebM Video of a clean Source -> Target morph
+btnRecordVideo.addEventListener('click', () => {
+  if (!state.hasData || state.isRecording) return;
+  if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
+    alert('WebM video recording is not supported in this browser.');
+    return;
+  }
+
+  const stream = canvas.captureStream(60);
+  const mimeCandidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 6000000 } : undefined);
+  const chunks = [];
+
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  recorder.onstop = () => {
+    state.isRecording = false;
+    recordBadge.hidden = true;
+    btnRecordVideo.disabled = false;
+    const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `imagemorph-${renderer.mode}.webm`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  state.isRecording = true;
+  recordBadge.hidden = false;
+  btnRecordVideo.disabled = true;
+
+  // Reset cleanly to Source, hold briefly, morph to Target, hold briefly, stop
+  state.progress = 0;
+  state.direction = 1;
+  state.holdTimer = 0.45;
+  renderer.clearCanvas();
+  renderer.resetPhysics(0);
+  setPlaying(true);
+
+  recorder.start();
+
+  const stopWatcher = setInterval(() => {
+    if (!state.isRecording) {
+      clearInterval(stopWatcher);
+      return;
+    }
+    if (state.progress >= 0.999 && state.holdTimer <= 0.15) {
+      clearInterval(stopWatcher);
+      recorder.stop();
+    }
+  }, 60);
+});
+
+// Main Animation Loop (60 FPS)
+let lastTime = performance.now();
+
+function tick(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  if (state.hasData && !state.isSolving) {
+    if (state.isPlaying) {
+      if (state.holdTimer > 0) {
+        state.holdTimer -= dt;
+      } else {
+        // Base morph duration = 3.4 seconds at 1.0x speed
+        const delta = (dt / 3.4) * state.speed * state.direction;
+        state.progress += delta;
+
+        if (state.progress >= 1) {
+          state.progress = 1;
+          if (state.isRecording) {
+            state.holdTimer = 0.65;
+          } else if (state.loop) {
+            state.direction = -1;
+            state.holdTimer = state.holdDuration;
+          } else {
+            setPlaying(false);
+          }
+        } else if (state.progress <= 0) {
+          state.progress = 0;
+          if (state.loop) {
+            state.direction = 1;
+            state.holdTimer = state.holdDuration;
+          } else {
+            setPlaying(false);
+          }
+        }
+        syncTimelineUI();
+      }
+
+      renderer.renderFrame(state.progress, dt, state.holdTimer <= 0);
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+// Boot
+initPresetsUI();
+initModeCards();
+wireUploadZone(sourceDropZone, sourceFileInput, btnUploadSource, sourcePresetSelect, true);
+wireUploadZone(targetDropZone, targetFileInput, btnUploadTarget, targetPresetSelect, false);
+syncCanvasSize();
+triggerSolve();
+requestAnimationFrame(tick);
