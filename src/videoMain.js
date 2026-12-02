@@ -345,14 +345,29 @@ function renderDemoFrame(demoId, tNorm, size) {
 // Extract frames from uploaded <video> at exact user-specified FPS
 function seekVideo(video, timeSec) {
   return new Promise((resolve) => {
-    const clamped = Math.max(0, Math.min(Math.max(0, video.duration - 0.02), timeSec));
-    if (Math.abs(video.currentTime - clamped) < 0.005) {
-      resolve();
+    const clamped = Math.max(0, Math.min(Math.max(0, (video.duration || 0) - 0.02), timeSec));
+    const waitDecoded = () => {
+      if (video.readyState >= 2) {
+        resolve();
+      } else {
+        const onReady = () => {
+          video.removeEventListener('loadeddata', onReady);
+          video.removeEventListener('canplay', onReady);
+          resolve();
+        };
+        video.addEventListener('loadeddata', onReady, { once: true });
+        video.addEventListener('canplay', onReady, { once: true });
+      }
+    };
+
+    if (Math.abs(video.currentTime - clamped) < 0.004) {
+      waitDecoded();
       return;
     }
+
     const onSeeked = () => {
       video.removeEventListener('seeked', onSeeked);
-      resolve();
+      waitDecoded();
     };
     video.addEventListener('seeked', onSeeked, { once: true });
     video.currentTime = clamped;
@@ -481,6 +496,9 @@ async function processVideo() {
         state.perms = new Array(totalOutFrames);
         state.totalFrames = totalOutFrames;
         renderer.initVideoSource(gridW, gridH, state.frame0Rgba);
+        if (!state.paletteImage) {
+          updateDefaultPaletteThumb(state.frame0Rgba, gridW, gridH);
+        }
       },
       onCapturePip: (videoEl, outIdx, isFirst) => {
         if (currentJob !== state.jobId) return;
@@ -568,6 +586,9 @@ async function processVideo() {
 
   // Initialize GPU renderer once with the conserved pixel pool!
   renderer.initVideoSource(gridW, gridH, state.frame0Rgba);
+  if (!state.paletteImage) {
+    updateDefaultPaletteThumb(state.frame0Rgba, gridW, gridH);
+  }
   drawOriginalPiP(0);
 
   let errSum = 0;
@@ -726,8 +747,19 @@ async function handleVideoFile(file) {
   hiddenVideo.src = state.videoUrl;
 
   await new Promise((resolve, reject) => {
-    hiddenVideo.onloadedmetadata = () => resolve();
-    hiddenVideo.onerror = () => reject(new Error('Could not load video'));
+    const onReady = () => {
+      hiddenVideo.removeEventListener('loadeddata', onReady);
+      hiddenVideo.removeEventListener('error', onErr);
+      resolve();
+    };
+    const onErr = () => {
+      hiddenVideo.removeEventListener('loadeddata', onReady);
+      hiddenVideo.removeEventListener('error', onErr);
+      reject(new Error('Could not load video'));
+    };
+    hiddenVideo.addEventListener('loadeddata', onReady, { once: true });
+    hiddenVideo.addEventListener('error', onErr, { once: true });
+    hiddenVideo.load();
   });
 
   state.sourceMode = 'file';
@@ -797,6 +829,17 @@ function initPalettePresets() {
   }
 }
 
+function updateDefaultPaletteThumb(frame0Rgba, w, h) {
+  if (state.paletteImage || !frame0Rgba) return;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(frame0Rgba), w, h), 0, 0);
+  paletteThumb.src = renderThumbnailDataUrl(c, 140, 'cover');
+  paletteThumb.hidden = false;
+  palettePlaceholder.hidden = true;
+}
+
 function updatePaletteUI() {
   if (state.paletteImage) {
     paletteThumb.src = renderThumbnailDataUrl(state.paletteImage, 140, state.cropMode);
@@ -805,10 +848,14 @@ function updatePaletteUI() {
     paletteLabel.textContent = state.paletteName;
     paletteIntroRow.hidden = false;
   } else {
-    paletteThumb.hidden = true;
-    palettePlaceholder.hidden = false;
     paletteLabel.textContent = 'Video Frame 1 (Default)';
     paletteIntroRow.hidden = true;
+    if (state.frame0Rgba) {
+      updateDefaultPaletteThumb(state.frame0Rgba, state.gridW, state.gridH);
+    } else {
+      paletteThumb.hidden = true;
+      palettePlaceholder.hidden = false;
+    }
   }
 }
 
