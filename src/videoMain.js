@@ -1,6 +1,6 @@
 import { MorphRenderer } from './renderer.js';
 import { PRESETS, getPresetCanvas } from './presets.js';
-import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
+import { loadImageFromFile, sampleImageToRect, renderThumbnailDataUrl } from './imageUtils.js';
 import { solveVideoWebGPU } from './webgpuSolver.js';
 
 const INTERP_STYLES = [
@@ -128,13 +128,17 @@ const state = {
   demoId: 'solar',
   videoUrl: null,
   videoDuration: 3.0,
+  videoWidth: 512,
+  videoHeight: 512,
 
   // Optional custom palette image (null = use Video Frame 1)
   paletteImage: null,
   paletteName: 'Video Frame 1 (Default)',
   includePaletteIntro: true,
 
-  size: 128,
+  maxRes: 128,
+  gridW: 128,
+  gridH: 128,
   fps: 8,
   startSec: 0,
   durationSec: 3.0,
@@ -166,16 +170,56 @@ const state = {
   gifLoopMode: 'forward',
 };
 
-// Offscreen PiP helper canvas (lightweight 64x64 thumbnails so full-length videos use minimal RAM)
-const PIP_SIZE = 64;
+// Offscreen PiP helper canvas (aspect-aware lightweight thumbnails so full-length videos use minimal RAM)
+const PIP_MAX = 80;
+let pipW = PIP_MAX;
+let pipH = PIP_MAX;
 const pipGridCanvas = document.createElement('canvas');
-pipGridCanvas.width = PIP_SIZE;
-pipGridCanvas.height = PIP_SIZE;
+pipGridCanvas.width = pipW;
+pipGridCanvas.height = pipH;
 const pipGridCtx = pipGridCanvas.getContext('2d', { willReadFrequently: true });
+
+function computeGridDims() {
+  const aspect = Math.max(0.25, Math.min(4.0, (state.videoWidth || 512) / (state.videoHeight || 512)));
+  let w, h;
+  if (aspect >= 1) {
+    w = state.maxRes;
+    h = Math.max(24, Math.round(state.maxRes / aspect));
+  } else {
+    h = state.maxRes;
+    w = Math.max(24, Math.round(state.maxRes * aspect));
+  }
+  // Keep even dimensions for clean video/GIF encoding
+  w = Math.max(24, w & ~1);
+  h = Math.max(24, h & ~1);
+  state.gridW = w;
+  state.gridH = h;
+  resolutionBadge.textContent = `${w} × ${h}`;
+
+  // Update stage & PiP aspect ratio to match the uploaded video exactly!
+  canvasFrame.style.aspectRatio = `${w} / ${h}`;
+  if (aspect < 0.95) {
+    // Tall portrait video: constrain width cleanly so it fits comfortably in viewport
+    canvasFrame.style.maxWidth = `${Math.round(Math.min(680, 620 * aspect))}px`;
+  } else {
+    canvasFrame.style.maxWidth = '680px';
+  }
+
+  pipW = aspect >= 1 ? PIP_MAX : Math.max(32, Math.round(PIP_MAX * aspect));
+  pipH = aspect >= 1 ? Math.max(32, Math.round(PIP_MAX / aspect)) : PIP_MAX;
+  pipGridCanvas.width = pipW;
+  pipGridCanvas.height = pipH;
+  pipCanvas.width = pipW * 2;
+  pipCanvas.height = pipH * 2;
+  pipFrame.style.width = `${Math.round(pipW * 1.45)}px`;
+  pipFrame.style.height = `${Math.round(pipH * 1.45)}px`;
+
+  syncCanvasSize();
+}
 
 function drawOriginalPiP(frameIdx) {
   if (!pipToggle.checked || !state.pipThumbs[frameIdx]) return;
-  const imgData = new ImageData(state.pipThumbs[frameIdx], PIP_SIZE, PIP_SIZE);
+  const imgData = new ImageData(state.pipThumbs[frameIdx], pipW, pipH);
   pipGridCtx.putImageData(imgData, 0, 0);
   pipCtx.imageSmoothingEnabled = true;
   pipCtx.drawImage(pipGridCanvas, 0, 0, pipCanvas.width, pipCanvas.height);
@@ -313,31 +357,31 @@ function seekVideo(video, timeSec) {
   });
 }
 
-async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
+async function extractVideoFrames(gridW, gridH, fps, startSec, durationSec) {
   const frames = [];
   const pipThumbs = [];
   const sampleCanvas = document.createElement('canvas');
-  sampleCanvas.width = size;
-  sampleCanvas.height = size;
+  sampleCanvas.width = gridW;
+  sampleCanvas.height = gridH;
   const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   const capturePipThumb = (srcCanvas) => {
-    pipGridCtx.drawImage(srcCanvas, 0, 0, PIP_SIZE, PIP_SIZE);
-    return pipGridCtx.getImageData(0, 0, PIP_SIZE, PIP_SIZE).data;
+    pipGridCtx.drawImage(srcCanvas, 0, 0, pipW, pipH);
+    return pipGridCtx.getImageData(0, 0, pipW, pipH).data;
   };
 
   if (state.sourceMode === 'demo') {
     const count = Math.max(4, Math.round(durationSec * fps));
     const tmp = document.createElement('canvas');
-    tmp.width = size;
-    tmp.height = size;
+    tmp.width = gridW;
+    tmp.height = gridH;
     const tmpCtx = tmp.getContext('2d');
     for (let i = 0; i < count; i++) {
-      const rgba = renderDemoFrame(state.demoId, i / count, size);
+      const rgba = renderDemoFrame(state.demoId, i / count, gridW);
       frames.push(rgba);
-      tmpCtx.putImageData(new ImageData(rgba, size, size), 0, 0);
+      tmpCtx.putImageData(new ImageData(rgba, gridW, gridH), 0, 0);
       pipThumbs.push(capturePipThumb(tmp));
       if (i === 0) {
         videoThumbCanvas.getContext('2d').drawImage(tmp, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
@@ -346,7 +390,7 @@ async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
     return { frames, pipThumbs };
   }
 
-  // Real uploaded video extraction — supports full length of the video!
+  // Real uploaded video extraction — preserves exact native aspect ratio & full length!
   const v = hiddenVideo;
   const maxDur = Math.max(0.2, v.duration - startSec);
   const actualDur = Math.min(durationSec, maxDur);
@@ -359,26 +403,17 @@ async function extractVideoFrames(size, fps, startSec, durationSec, cropMode) {
     const t = Math.min(v.duration - 0.01, startSec + (i / fps));
     await seekVideo(v, t);
 
-    ctx.fillStyle = '#090b13';
-    ctx.fillRect(0, 0, size, size);
-
-    if (cropMode === 'stretch') {
-      ctx.drawImage(v, 0, 0, vw, vh, 0, 0, size, size);
-    } else if (cropMode === 'contain') {
-      const scale = Math.min(size / vw, size / vh);
-      const dw = vw * scale, dh = vh * scale;
-      ctx.drawImage(v, 0, 0, vw, vh, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
-    } else {
-      const side = Math.min(vw, vh);
-      ctx.drawImage(v, (vw - side) * 0.5, (vh - side) * 0.5, side, side, 0, 0, size, size);
-    }
-
-    frames.push(ctx.getImageData(0, 0, size, size).data);
+    ctx.drawImage(v, 0, 0, vw, vh, 0, 0, gridW, gridH);
+    frames.push(ctx.getImageData(0, 0, gridW, gridH).data);
     pipThumbs.push(capturePipThumb(sampleCanvas));
 
     if (i === 0) {
       const tCtx = videoThumbCanvas.getContext('2d');
-      tCtx.drawImage(sampleCanvas, 0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+      tCtx.fillStyle = '#090b13';
+      tCtx.fillRect(0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+      const scale = Math.min(videoThumbCanvas.width / gridW, videoThumbCanvas.height / gridH);
+      const dw = gridW * scale, dh = gridH * scale;
+      tCtx.drawImage(sampleCanvas, (videoThumbCanvas.width - dw) * 0.5, (videoThumbCanvas.height - dh) * 0.5, dw, dh);
     }
 
     const pct = Math.round(((i + 1) / count) * 18);
@@ -400,6 +435,7 @@ async function processVideo() {
   state.jobId++;
   const currentJob = state.jobId;
   state.isSolving = true;
+  computeGridDims();
   updateFrameEstimateUI();
 
   solveOverlay.hidden = false;
@@ -407,12 +443,14 @@ async function processVideo() {
   solveProgressFill.style.width = '2%';
   solvePct.textContent = '2%';
 
+  const { gridW, gridH } = state;
+
   const { frames, pipThumbs } = await extractVideoFrames(
-    state.size,
+    gridW,
+    gridH,
     state.fps,
     state.startSec,
-    state.durationSec,
-    state.cropMode
+    state.durationSec
   );
 
   if (currentJob !== state.jobId || frames.length < 2) {
@@ -421,23 +459,15 @@ async function processVideo() {
     return;
   }
 
-  // Prepare optional custom palette image RGBA
+  // Prepare optional custom palette image RGBA sampled to exact video aspect (gridW x gridH)
   let paletteRgba = null;
   let paletteCopy = null;
   if (state.paletteImage) {
-    paletteRgba = sampleImageToGrid(state.paletteImage, state.size, state.cropMode);
+    paletteRgba = sampleImageToRect(state.paletteImage, gridW, gridH, state.cropMode);
     paletteCopy = new Uint8ClampedArray(paletteRgba);
     if (state.includePaletteIntro) {
-      // Prepend a PiP thumbnail of the palette image for Frame 0 intro
-      const introCanvas = document.createElement('canvas');
-      introCanvas.width = PIP_SIZE;
-      introCanvas.height = PIP_SIZE;
-      const iCtx = introCanvas.getContext('2d', { willReadFrequently: true });
-      const sw = state.paletteImage.naturalWidth || state.paletteImage.width;
-      const sh = state.paletteImage.naturalHeight || state.paletteImage.height;
-      const side = Math.min(sw, sh);
-      iCtx.drawImage(state.paletteImage, (sw - side) * 0.5, (sh - side) * 0.5, side, side, 0, 0, PIP_SIZE, PIP_SIZE);
-      pipThumbs.unshift(iCtx.getImageData(0, 0, PIP_SIZE, PIP_SIZE).data);
+      const introRgba = sampleImageToRect(state.paletteImage, pipW, pipH, state.cropMode);
+      pipThumbs.unshift(introRgba);
     }
   }
 
@@ -445,14 +475,14 @@ async function processVideo() {
     ? frames.length + 1
     : frames.length;
 
-  // Keep only the conserved pixel source (palette or Frame 0) + lightweight 64x64 PiP thumbs
+  // Keep only the conserved pixel source (palette or Frame 0) + lightweight PiP thumbs
   state.frame0Rgba = paletteCopy || new Uint8ClampedArray(frames[0]);
   state.pipThumbs = pipThumbs;
   state.perms = new Array(totalOutFrames);
   state.totalFrames = totalOutFrames;
 
   // Initialize GPU renderer once with the conserved pixel pool!
-  renderer.initVideoSource(state.size, state.frame0Rgba);
+  renderer.initVideoSource(gridW, gridH, state.frame0Rgba);
   drawOriginalPiP(0);
 
   let errSum = 0;
@@ -481,7 +511,7 @@ async function processVideo() {
 
     statEngine.textContent = engineLabel === 'webgpu' ? '⚡ WebGPU' : 'CPU';
     statEngine.classList.toggle('gpu', engineLabel === 'webgpu');
-    statPixels.textContent = `${(state.size * state.size).toLocaleString()} px`;
+    statPixels.textContent = `${(gridW * gridH).toLocaleString()} px`;
     statFrames.textContent = `${state.totalFrames} frames @ ${state.fps} fps`;
     statTime.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
     statError.textContent = `ΔRGB ${errCount ? (errSum / errCount).toFixed(1) : '0.0'}`;
@@ -495,7 +525,8 @@ async function processVideo() {
   // Try WebGPU Compute first (falls back cleanly to CPU Web Worker)
   try {
     const gpuRes = await solveVideoWebGPU({
-      size: state.size,
+      width: gridW,
+      height: gridH,
       framesRgba: frames,
       paletteRgba,
       includePaletteIntro: state.includePaletteIntro,
@@ -539,7 +570,8 @@ async function processVideo() {
   worker.postMessage(
     {
       jobId: currentJob,
-      size: state.size,
+      width: gridW,
+      height: gridH,
       framesRgba: frames,
       paletteRgba,
       includePaletteIntro: state.includePaletteIntro,
@@ -615,8 +647,10 @@ async function handleVideoFile(file) {
 
   state.sourceMode = 'file';
   state.videoDuration = hiddenVideo.duration || 3.0;
+  state.videoWidth = hiddenVideo.videoWidth || 512;
+  state.videoHeight = hiddenVideo.videoHeight || 512;
   videoLabel.textContent = file.name.replace(/\.[^.]+$/, '');
-  videoMetaHint.textContent = `${hiddenVideo.videoWidth}×${hiddenVideo.videoHeight} • ${state.videoDuration.toFixed(1)}s`;
+  videoMetaHint.textContent = `${state.videoWidth}×${state.videoHeight} • ${state.videoDuration.toFixed(1)}s`;
 
   // Support the entire full length of the uploaded video!
   const fullDur = Math.max(0.5, Math.ceil(state.videoDuration * 2) / 2);
@@ -661,6 +695,8 @@ demoSelect.addEventListener('click', (e) => e.stopPropagation());
 demoSelect.addEventListener('change', () => {
   state.sourceMode = 'demo';
   state.demoId = demoSelect.value;
+  state.videoWidth = 512;
+  state.videoHeight = 512;
   videoLabel.textContent = demoSelect.options[demoSelect.selectedIndex].textContent;
   videoMetaHint.textContent = 'Built-in procedural demo';
   processVideo();
@@ -805,8 +841,8 @@ btnFullLength.addEventListener('click', () => {
 });
 
 resolutionSelect.addEventListener('change', () => {
-  state.size = parseInt(resolutionSelect.value, 10);
-  resolutionBadge.textContent = `${state.size} × ${state.size}`;
+  state.maxRes = parseInt(resolutionSelect.value, 10);
+  computeGridDims();
   processVideo();
 });
 
@@ -933,7 +969,10 @@ btnStartGifExport.addEventListener('click', async () => {
   if (state.totalFrames < 2 || state.isExportingGif) return;
   gifModal.hidden = true;
 
-  const gifSize = parseInt(gifSizeSelect.value, 10);
+  const gifMax = parseInt(gifSizeSelect.value, 10);
+  const aspect = state.gridW / Math.max(1, state.gridH);
+  const gifW = aspect >= 1 ? gifMax : Math.max(32, Math.round(gifMax * aspect) & ~1);
+  const gifH = aspect >= 1 ? Math.max(32, Math.round(gifMax / aspect) & ~1) : gifMax;
   const outFps = parseInt(gifFpsSelect.value, 10);
   const isBoomerang = state.gifLoopMode === 'boomerang';
   const wasPlaying = state.isPlaying;
@@ -954,8 +993,8 @@ btnStartGifExport.addEventListener('click', async () => {
   const delayCs = Math.max(2, Math.round(100 / outFps));
 
   const capCanvas = document.createElement('canvas');
-  capCanvas.width = gifSize;
-  capCanvas.height = gifSize;
+  capCanvas.width = gifW;
+  capCanvas.height = gifH;
   const capCtx = capCanvas.getContext('2d', { willReadFrequently: true });
   capCtx.imageSmoothingEnabled = true;
   capCtx.imageSmoothingQuality = 'high';
@@ -964,8 +1003,8 @@ btnStartGifExport.addEventListener('click', async () => {
   for (let i = 0; i <= outCount; i++) {
     state.playhead = (i / outCount) * (state.totalFrames - 1);
     renderCurrentPlayhead();
-    capCtx.drawImage(canvas, 0, 0, gifSize, gifSize);
-    uniqueFrames.push(capCtx.getImageData(0, 0, gifSize, gifSize).data);
+    capCtx.drawImage(canvas, 0, 0, gifW, gifH);
+    uniqueFrames.push(capCtx.getImageData(0, 0, gifW, gifH).data);
 
     if (i % 4 === 0 || i === outCount) {
       const pct = Math.round((i / outCount) * 20);
@@ -1019,7 +1058,7 @@ btnStartGifExport.addEventListener('click', async () => {
   };
 
   gifWorker.postMessage(
-    { width: gifSize, height: gifSize, frames: uniqueFrames, frameOrder, delaysCs },
+    { width: gifW, height: gifH, frames: uniqueFrames, frameOrder, delaysCs },
     transferables
   );
 });
@@ -1072,11 +1111,11 @@ btnRecordVideo.addEventListener('click', () => {
   }, 50);
 });
 
-// Responsive canvas sizing
+// Responsive rectangular canvas sizing
 function syncCanvasSize() {
   const rect = canvasFrame.getBoundingClientRect();
-  if (rect.width > 0) {
-    renderer.resize(rect.width);
+  if (rect.width > 0 && rect.height > 0) {
+    renderer.resize(rect.width, rect.height);
     renderCurrentPlayhead();
   }
 }

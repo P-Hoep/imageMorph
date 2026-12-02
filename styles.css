@@ -636,6 +636,7 @@ input[type="range"] {
   position: relative;
   width: 100%;
   max-width: 680px;
+  max-height: 72vh;
   aspect-ratio: 1 / 1;
   border-radius: 18px;
   overflow: hidden;

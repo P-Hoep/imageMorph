@@ -56,6 +56,45 @@ export function sampleImageToGrid(source, size, cropMode = 'cover') {
 }
 
 /**
+ * Samples an HTMLImageElement or HTMLCanvasElement into a rectangular `width x height`
+ * RGBA Uint8ClampedArray preserving cover/contain/stretch framing.
+ */
+export function sampleImageToRect(source, width, height, cropMode = 'cover') {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const sw = source.naturalWidth || source.width;
+  const sh = source.naturalHeight || source.height;
+
+  ctx.fillStyle = '#0b0d14';
+  ctx.fillRect(0, 0, width, height);
+
+  if (cropMode === 'stretch') {
+    ctx.drawImage(source, 0, 0, sw, sh, 0, 0, width, height);
+  } else if (cropMode === 'contain') {
+    const scale = Math.min(width / sw, height / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    ctx.drawImage(source, 0, 0, sw, sh, (width - dw) * 0.5, (height - dh) * 0.5, dw, dh);
+  } else {
+    // 'cover' (aspect-aware center crop)
+    const scale = Math.max(width / sw, height / sh);
+    const cropW = width / scale;
+    const cropH = height / scale;
+    const sx = (sw - cropW) * 0.5;
+    const sy = (sh - cropH) * 0.5;
+    ctx.drawImage(source, sx, sy, cropW, cropH, 0, 0, width, height);
+  }
+
+  return ctx.getImageData(0, 0, width, height).data;
+}
+
+/**
  * Renders a preview thumbnail data URL for an HTMLImageElement or HTMLCanvasElement.
  */
 export function renderThumbnailDataUrl(source, thumbSize = 180, cropMode = 'cover') {

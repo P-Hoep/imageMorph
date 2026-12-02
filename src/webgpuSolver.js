@@ -1,36 +1,35 @@
 /**
- * WebGPU Compute Shader Pixel-Assignment Engine (with automatic CPU fallback)
+ * High-Speed WebGPU Compute Shader Pixel-Assignment Engine (with automatic CPU fallback)
  *
- * Uses race-free parallel disjoint strided pairwise swaps (horizontal, vertical,
- * diagonal, anti-diagonal with randomized phase offsets) to guarantee a 100%
- * strict 1-to-1 bijection across all threads with zero atomics.
- *
- * Powers both:
- *  - Image Morph Studio (Genetic Swaps + Proximity + Move Threshold + Live Snapshots)
- *  - Video Pixel-Shift (Chained Temporal Proximity + Optional Custom Palette)
+ * Optimizations:
+ *  - Race-free parallel disjoint strided pairwise swaps (H, V, Diag, Anti-Diag)
+ *  - Dynamic uniform offsets: ONE pre-created GPUBindGroup & ONE compute pass per batch/frame
+ *  - GPU-side permutation inversion (INVERT_PERM_WGSL) — eliminates CPU O(N) inversion loop
+ *  - Double-buffered async readback pipelining for video (overlaps GPU solve & CPU readback)
+ *  - Full rectangular (width x height) support to preserve native video aspect ratios
  */
 
 const SWAP_WGSL = /* wgsl */ `
 struct Params {
-  size: u32,
+  width: u32,
+  height: u32,
   dx: i32,
   dy: i32,
   ox: u32,
   oy: u32,
-  axisMode: u32, // 0 = horizontal/diag (parity on X), 1 = vertical (parity on Y)
+  axisMode: u32, // 0 = parity on X, 1 = parity on Y
   stride: u32,
-  _pad0: u32,
   proxK: f32,
   homeBonus: f32,
+  _pad0: f32,
   _pad1: f32,
-  _pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> srcColors: array<u32>;   // packed RGBA8
 @group(0) @binding(2) var<storage, read> dstColors: array<u32>;   // packed RGBA8
 @group(0) @binding(3) var<storage, read> lockedMask: array<u32>;  // 1 = locked stationary
-@group(0) @binding(4) var<storage, read> prevPos: array<u32>;     // packed (y << 16) | x of source pixel's origin/prev slot
+@group(0) @binding(4) var<storage, read> prevPos: array<u32>;     // packed (y << 16) | x
 @group(0) @binding(5) var<storage, read_write> perm: array<u32>;  // perm[targetSlot] = sourceIdx
 
 fn colorDistSq(c1: u32, c2: u32) -> f32 {
@@ -53,35 +52,31 @@ fn colorDistSq(c1: u32, c2: u32) -> f32 {
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let size = params.size;
+  let w = params.width;
+  let h = params.height;
   let x = gid.x;
   let y = gid.y;
-  if (x >= size || y >= size) {
+  if (x >= w || y >= h) {
     return;
   }
 
-  // Disjoint leader check guarantees zero overlapping pairs across all GPU threads
   let s = params.stride;
   if (params.axisMode == 0u) {
-    if ((((x + params.ox) / s) & 1u) != 0u) {
-      return;
-    }
+    if ((((x + params.ox) / s) & 1u) != 0u) { return; }
   } else {
-    if ((((y + params.oy) / s) & 1u) != 0u) {
-      return;
-    }
+    if ((((y + params.oy) / s) & 1u) != 0u) { return; }
   }
 
   let bx_i = i32(x) + params.dx;
   let by_i = i32(y) + params.dy;
-  if (bx_i < 0 || by_i < 0 || bx_i >= i32(size) || by_i >= i32(size)) {
+  if (bx_i < 0 || by_i < 0 || bx_i >= i32(w) || by_i >= i32(h)) {
     return;
   }
 
   let bx = u32(bx_i);
   let by = u32(by_i);
-  let a = y * size + x;
-  let b = by * size + bx;
+  let a = y * w + x;
+  let b = by * w + bx;
 
   if (lockedMask[a] != 0u || lockedMask[b] != 0u) {
     return;
@@ -136,7 +131,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const UPDATE_PREV_WGSL = /* wgsl */ `
 struct SimpleParams {
-  size: u32,
+  width: u32,
   count: u32,
 };
 @group(0) @binding(0) var<uniform> sp: SimpleParams;
@@ -148,9 +143,26 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t = gid.x;
   if (t >= sp.count) { return; }
   let s = perm[t];
-  let x = t % sp.size;
-  let y = t / sp.size;
+  let x = t % sp.width;
+  let y = t / sp.width;
   prevPos[s] = (y << 16u) | x;
+}
+`;
+
+const INVERT_PERM_WGSL = /* wgsl */ `
+struct SimpleParams {
+  width: u32,
+  count: u32,
+};
+@group(0) @binding(0) var<uniform> sp: SimpleParams;
+@group(0) @binding(1) var<storage, read> perm: array<u32>;
+@group(0) @binding(2) var<storage, read_write> invPerm: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let t = gid.x;
+  if (t >= sp.count) { return; }
+  invPerm[perm[t]] = t;
 }
 `;
 
@@ -169,19 +181,43 @@ export async function getWebGPUEngine() {
       const device = await adapter.requestDevice();
       if (!device) return null;
 
-      const swapModule = device.createShaderModule({ code: SWAP_WGSL });
-      const swapPipeline = device.createComputePipeline({
-        layout: 'auto',
-        compute: { module: swapModule, entryPoint: 'main' },
+      // Explicit bind group layout with hasDynamicOffset: true for zero-overhead pass switching
+      const swapBGL = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
       });
 
-      const prevModule = device.createShaderModule({ code: UPDATE_PREV_WGSL });
+      const swapPipeline = device.createComputePipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [swapBGL] }),
+        compute: {
+          module: device.createShaderModule({ code: SWAP_WGSL }),
+          entryPoint: 'main',
+        },
+      });
+
       const prevPipeline = device.createComputePipeline({
         layout: 'auto',
-        compute: { module: prevModule, entryPoint: 'main' },
+        compute: {
+          module: device.createShaderModule({ code: UPDATE_PREV_WGSL }),
+          entryPoint: 'main',
+        },
       });
 
-      gpuSingleton = { device, swapPipeline, prevPipeline };
+      const invertPipeline = device.createComputePipeline({
+        layout: 'auto',
+        compute: {
+          module: device.createShaderModule({ code: INVERT_PERM_WGSL }),
+          entryPoint: 'main',
+        },
+      });
+
+      gpuSingleton = { device, swapBGL, swapPipeline, prevPipeline, invertPipeline };
       return gpuSingleton;
     } catch (err) {
       console.warn('WebGPU unavailable, falling back to CPU workers:', err);
@@ -194,14 +230,6 @@ export async function getWebGPUEngine() {
 
 function packRgbaToU32(rgba) {
   return new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.byteLength >> 2);
-}
-
-function invertPermU32ToI32(permU32, count) {
-  const sourceToTarget = new Int32Array(count);
-  for (let t = 0; t < count; t++) {
-    sourceToTarget[permU32[t]] = t;
-  }
-  return sourceToTarget;
 }
 
 function buildLockedMaskU32(srcRgba, dstRgba, count, moveThreshold) {
@@ -220,29 +248,35 @@ function buildLockedMaskU32(srcRgba, dstRgba, count, moveThreshold) {
   return locked;
 }
 
-function computeStatsFromPerm(permU32, srcRgba, dstRgba, count) {
+/**
+ * Fast strided stats estimation from GPU-inverted sourceToTarget (Int32Array).
+ */
+function computeFastStats(sourceToTarget, srcRgba, dstRgba, count) {
   let errSum = 0;
   let movedCount = 0;
-  for (let t = 0; t < count; t++) {
-    const s = permU32[t];
-    if (s !== t) movedCount++;
+  const stride = count > 65536 ? 4 : 1;
+  let samples = 0;
+  for (let s = 0; s < count; s += stride) {
+    const t = sourceToTarget[s];
+    if (t !== s) movedCount++;
     const so = s << 2;
     const to = t << 2;
     const dr = srcRgba[so] - dstRgba[to];
     const dg = srcRgba[so + 1] - dstRgba[to + 1];
     const db = srcRgba[so + 2] - dstRgba[to + 2];
     errSum += Math.sqrt((dr * dr + dg * dg + db * db) / 3);
+    samples++;
   }
-  return { avgColorError: errSum / count, movedCount };
+  return {
+    avgColorError: errSum / Math.max(1, samples),
+    movedCount: Math.min(count, movedCount * stride),
+  };
 }
 
-/**
- * Generates a coarse-to-fine schedule of disjoint GPU swap passes:
- * (dx, dy, ox, oy, axisMode, stride)
- */
-function buildStrideSchedule(size, rounds, maxStrideFrac = 0.5) {
+function buildStrideSchedule(width, height, rounds, maxStrideFrac = 0.5) {
   const passes = [];
-  let rng = 1234567 + size * 31;
+  const maxDim = Math.max(width, height);
+  let rng = 1234567 + width * 31 + height * 17;
   const randInt = (max) => {
     rng ^= rng << 13;
     rng ^= rng >>> 17;
@@ -250,9 +284,8 @@ function buildStrideSchedule(size, rounds, maxStrideFrac = 0.5) {
     return (rng >>> 0) % max;
   };
 
-  // Build geometric stride pyramid from maxStride down to 1
   const strides = [];
-  let s = Math.max(1, Math.floor(size * maxStrideFrac));
+  let s = Math.max(1, Math.floor(maxDim * maxStrideFrac));
   while (s >= 1) {
     strides.push(s);
     if (s === 1) break;
@@ -264,14 +297,43 @@ function buildStrideSchedule(size, rounds, maxStrideFrac = 0.5) {
       const stride = strides[si];
       const ox = randInt(stride * 2);
       const oy = randInt(stride * 2);
-      // 4 directions per stride: Horizontal, Vertical, Diagonal (+,+), Anti-Diagonal (+,-)
-      passes.push({ dx: stride, dy: 0, ox, oy: 0, axisMode: 0, stride });
-      passes.push({ dx: 0, dy: stride, ox: 0, oy, axisMode: 1, stride });
-      passes.push({ dx: stride, dy: stride, ox: randInt(stride * 2), oy: 0, axisMode: 0, stride });
-      passes.push({ dx: stride, dy: -stride, ox: randInt(stride * 2), oy: 0, axisMode: 0, stride });
+      if (stride < width) {
+        passes.push({ dx: stride, dy: 0, ox, oy: 0, axisMode: 0, stride });
+      }
+      if (stride < height) {
+        passes.push({ dx: 0, dy: stride, ox: 0, oy, axisMode: 1, stride });
+      }
+      if (stride < width && stride < height) {
+        passes.push({ dx: stride, dy: stride, ox: randInt(stride * 2), oy: 0, axisMode: 0, stride });
+        passes.push({ dx: stride, dy: -stride, ox: randInt(stride * 2), oy: 0, axisMode: 0, stride });
+      }
     }
   }
   return passes;
+}
+
+function packUniformBatch(schedule, startIdx, n, width, height, proxK, homeBonus, UNIFORM_STRIDE) {
+  const uBytes = new ArrayBuffer(n * UNIFORM_STRIDE);
+  for (let i = 0; i < n; i++) {
+    const step = schedule[startIdx + i];
+    const base = i * UNIFORM_STRIDE;
+    const u32v = new Uint32Array(uBytes, base, 12);
+    const i32v = new Int32Array(uBytes, base, 12);
+    const f32v = new Float32Array(uBytes, base, 12);
+    u32v[0] = width;
+    u32v[1] = height;
+    i32v[2] = step.dx;
+    i32v[3] = step.dy;
+    u32v[4] = step.ox;
+    u32v[5] = step.oy;
+    u32v[6] = step.axisMode;
+    u32v[7] = step.stride;
+    f32v[8] = proxK;
+    f32v[9] = homeBonus;
+    f32v[10] = 0;
+    f32v[11] = 0;
+  }
+  return uBytes;
 }
 
 /**
@@ -291,8 +353,10 @@ export async function solveImageWebGPU({
   const gpu = await getWebGPUEngine();
   if (!gpu) return null;
 
-  const { device, swapPipeline } = gpu;
-  const count = size * size;
+  const { device, swapBGL, swapPipeline, invertPipeline } = gpu;
+  const width = size;
+  const height = size;
+  const count = width * height;
   const t0 = performance.now();
 
   const srcU32 = packRgbaToU32(srcRgba);
@@ -303,13 +367,13 @@ export async function solveImageWebGPU({
   const initPrev = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
     initPerm[i] = i;
-    initPrev[i] = (((i / size) | 0) << 16) | (i % size);
+    initPrev[i] = (((i / width) | 0) << 16) | (i % width);
   }
 
   const byteLen = count * 4;
   const mkBuf = (data, usage) => {
     const buf = device.createBuffer({ size: byteLen, usage: usage | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(buf, 0, data);
+    if (data) device.queue.writeBuffer(buf, 0, data);
     return buf;
   };
 
@@ -317,118 +381,127 @@ export async function solveImageWebGPU({
   const dstBuf = mkBuf(dstU32, GPUBufferUsage.STORAGE);
   const lockBuf = mkBuf(lockedU32, GPUBufferUsage.STORAGE);
   const prevBuf = mkBuf(initPrev, GPUBufferUsage.STORAGE);
-  const permBuf = mkBuf(initPerm, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const permBuf = mkBuf(initPerm, GPUBufferUsage.STORAGE);
+  const invBuf = mkBuf(null, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
   const readBuf = device.createBuffer({
     size: byteLen,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
 
+  const simpleUniform = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(simpleUniform, 0, new Uint32Array([width, count, 0, 0]));
+
   const proxK = proximityWeight <= 0.001
     ? 0
-    : (Math.pow(proximityWeight, 3.0) * 850000) / (2 * size * size);
+    : (Math.pow(proximityWeight, 3.0) * 850000) / (2 * count);
   const homeBonus = Math.pow(proximityWeight, 2.5) * 1400 + Math.pow(moveThreshold, 2.0) * 1600;
 
   const rounds = quality === 'fast' ? 3 : quality === 'high' ? 10 : 6;
   const maxFrac = Math.max(0.15, 0.52 * (1 - Math.pow(proximityWeight, 1.5) * 0.72));
-  const schedule = buildStrideSchedule(size, rounds, maxFrac);
+  const schedule = buildStrideSchedule(width, height, rounds, maxFrac);
 
-  // Uniform buffer ring (one 48-byte uniform slice per pass in a batch)
-  const UNIFORM_STRIDE = 256; // WebGPU minUniformBufferOffsetAlignment
-  const batchSize = 24;
+  const UNIFORM_STRIDE = 256;
+  const batchSize = 48;
   const uniformBuf = device.createBuffer({
     size: batchSize * UNIFORM_STRIDE,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const wg = Math.ceil(size / 16);
-  const snapshots = [invertPermU32ToI32(initPerm, count)];
-  const totalBatches = Math.ceil(schedule.length / batchSize);
-  const snapStride = Math.max(1, Math.floor(totalBatches / 16));
+  // ONE pre-created dynamic bind group for ALL swap passes!
+  const swapBG = device.createBindGroup({
+    layout: swapBGL,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 48 } },
+      { binding: 1, resource: { buffer: srcBuf } },
+      { binding: 2, resource: { buffer: dstBuf } },
+      { binding: 3, resource: { buffer: lockBuf } },
+      { binding: 4, resource: { buffer: prevBuf } },
+      { binding: 5, resource: { buffer: permBuf } },
+    ],
+  });
 
-  async function readbackPerm() {
+  const invertBG = device.createBindGroup({
+    layout: invertPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: simpleUniform } },
+      { binding: 1, resource: { buffer: permBuf } },
+      { binding: 2, resource: { buffer: invBuf } },
+    ],
+  });
+
+  const wgX = Math.ceil(width / 16);
+  const wgY = Math.ceil(height / 16);
+  const wg1d = Math.ceil(count / 256);
+
+  const snapshots = [new Int32Array(initPerm)];
+  const totalBatches = Math.ceil(schedule.length / batchSize);
+  const snapStride = Math.max(1, Math.floor(totalBatches / 9));
+
+  const cleanup = () => {
+    srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
+    permBuf.destroy(); invBuf.destroy(); readBuf.destroy();
+    uniformBuf.destroy(); simpleUniform.destroy();
+  };
+
+  async function readbackInverted() {
     const enc = device.createCommandEncoder();
-    enc.copyBufferToBuffer(permBuf, 0, readBuf, 0, byteLen);
+    const invPass = enc.beginComputePass();
+    invPass.setPipeline(invertPipeline);
+    invPass.setBindGroup(0, invertBG);
+    invPass.dispatchWorkgroups(wg1d);
+    invPass.end();
+    enc.copyBufferToBuffer(invBuf, 0, readBuf, 0, byteLen);
     device.queue.submit([enc.finish()]);
     await readBuf.mapAsync(GPUMapMode.READ);
-    const copy = new Uint32Array(readBuf.getMappedRange()).slice();
+    const s2t = new Int32Array(readBuf.getMappedRange()).slice();
     readBuf.unmap();
-    return copy;
+    return s2t;
   }
 
   for (let b = 0; b < totalBatches; b++) {
     if (isCancelled && isCancelled()) {
-      srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
-      permBuf.destroy(); readBuf.destroy(); uniformBuf.destroy();
+      cleanup();
       return null;
     }
 
     const startIdx = b * batchSize;
-    const endIdx = Math.min(schedule.length, startIdx + batchSize);
-    const n = endIdx - startIdx;
-
-    // Pack uniforms for this batch
-    const uBytes = new ArrayBuffer(n * UNIFORM_STRIDE);
-    for (let i = 0; i < n; i++) {
-      const step = schedule[startIdx + i];
-      const base = i * UNIFORM_STRIDE;
-      const u32v = new Uint32Array(uBytes, base, 12);
-      const i32v = new Int32Array(uBytes, base, 12);
-      const f32v = new Float32Array(uBytes, base, 12);
-      u32v[0] = size;
-      i32v[1] = step.dx;
-      i32v[2] = step.dy;
-      u32v[3] = step.ox;
-      u32v[4] = step.oy;
-      u32v[5] = step.axisMode;
-      u32v[6] = step.stride;
-      u32v[7] = 0;
-      f32v[8] = proxK;
-      f32v[9] = homeBonus;
-      f32v[10] = 0;
-      f32v[11] = 0;
-    }
-    device.queue.writeBuffer(uniformBuf, 0, uBytes);
+    const n = Math.min(batchSize, schedule.length - startIdx);
+    device.queue.writeBuffer(
+      uniformBuf,
+      0,
+      packUniformBatch(schedule, startIdx, n, width, height, proxK, homeBonus, UNIFORM_STRIDE)
+    );
 
     const enc = device.createCommandEncoder();
+    // ONE compute pass for the entire batch!
+    const pass = enc.beginComputePass();
+    pass.setPipeline(swapPipeline);
     for (let i = 0; i < n; i++) {
-      const bindGroup = device.createBindGroup({
-        layout: swapPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf, offset: i * UNIFORM_STRIDE, size: 48 } },
-          { binding: 1, resource: { buffer: srcBuf } },
-          { binding: 2, resource: { buffer: dstBuf } },
-          { binding: 3, resource: { buffer: lockBuf } },
-          { binding: 4, resource: { buffer: prevBuf } },
-          { binding: 5, resource: { buffer: permBuf } },
-        ],
-      });
-      const pass = enc.beginComputePass();
-      pass.setPipeline(swapPipeline);
-      pass.setBindGroup(0, bindGroup);
-      pass.dispatchWorkgroups(wg, wg);
-      pass.end();
+      pass.setBindGroup(0, swapBG, [i * UNIFORM_STRIDE]);
+      pass.dispatchWorkgroups(wgX, wgY);
     }
+    pass.end();
     device.queue.submit([enc.finish()]);
 
     if (onProgress) {
-      onProgress((b + 1) / totalBatches, `WebGPU optimizing ${size}×${size}…`);
+      onProgress((b + 1) / totalBatches, `WebGPU optimizing ${width}×${height}…`);
     }
 
     if (b % snapStride === 0 && b < totalBatches - 1) {
-      const snapU32 = await readbackPerm();
-      const s2t = invertPermU32ToI32(snapU32, count);
+      const s2t = await readbackInverted();
       snapshots.push(s2t);
       if (onPreview) onPreview(s2t);
     }
   }
 
-  const finalU32 = await readbackPerm();
-  const sourceToTarget = invertPermU32ToI32(finalU32, count);
+  const sourceToTarget = await readbackInverted();
   snapshots.push(sourceToTarget);
-  const { avgColorError, movedCount } = computeStatsFromPerm(finalU32, srcRgba, dstRgba, count);
+  const { avgColorError, movedCount } = computeFastStats(sourceToTarget, srcRgba, dstRgba, count);
 
-  srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
-  permBuf.destroy(); readBuf.destroy(); uniformBuf.destroy();
+  cleanup();
 
   return {
     sourceToTarget,
@@ -441,10 +514,12 @@ export async function solveImageWebGPU({
 }
 
 /**
- * Solves a full-length video's chained bijective pixel shifts on WebGPU.
+ * Solves a full-length rectangular (width x height) video's chained bijective
+ * pixel shifts on WebGPU using double-buffered async readback pipelining!
  */
 export async function solveVideoWebGPU({
-  size,
+  width,
+  height,
   framesRgba,
   paletteRgba = null,
   includePaletteIntro = false,
@@ -456,8 +531,8 @@ export async function solveVideoWebGPU({
   const gpu = await getWebGPUEngine();
   if (!gpu) return null;
 
-  const { device, swapPipeline, prevPipeline } = gpu;
-  const count = size * size;
+  const { device, swapBGL, swapPipeline, prevPipeline, invertPipeline } = gpu;
+  const count = width * height;
   const videoFrameCount = framesRgba.length;
   const hasCustomPalette = !!paletteRgba;
   const totalOutFrames = hasCustomPalette && includePaletteIntro ? videoFrameCount + 1 : videoFrameCount;
@@ -471,7 +546,7 @@ export async function solveVideoWebGPU({
   const initPrev = new Uint32Array(count);
   for (let i = 0; i < count; i++) {
     initPerm[i] = i;
-    initPrev[i] = (((i / size) | 0) << 16) | (i % size);
+    initPrev[i] = (((i / width) | 0) << 16) | (i % width);
   }
 
   const byteLen = count * 4;
@@ -485,39 +560,28 @@ export async function solveVideoWebGPU({
   const dstBuf = mkBuf(null, GPUBufferUsage.STORAGE);
   const lockBuf = mkBuf(emptyLock, GPUBufferUsage.STORAGE);
   const prevBuf = mkBuf(initPrev, GPUBufferUsage.STORAGE);
-  const permBuf = mkBuf(initPerm, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const readBuf = device.createBuffer({
-    size: byteLen,
-    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-  });
+  const permBuf = mkBuf(initPerm, GPUBufferUsage.STORAGE);
+  const invBuf = mkBuf(null, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+
+  // Double-buffered staging readback buffers so GPU & CPU overlap!
+  const readBufs = [
+    device.createBuffer({ size: byteLen, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    device.createBuffer({ size: byteLen, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+  ];
 
   const simpleUniform = device.createBuffer({
     size: 16,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  device.queue.writeBuffer(simpleUniform, 0, new Uint32Array([size, count, 0, 0]));
-
-  const prevBindGroup = device.createBindGroup({
-    layout: prevPipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: simpleUniform } },
-      { binding: 1, resource: { buffer: permBuf } },
-      { binding: 2, resource: { buffer: prevBuf } },
-    ],
-  });
-
-  // Emit identity Frame 0 if using Frame 0 as palette OR if palette intro is enabled
-  if (!hasCustomPalette || includePaletteIntro) {
-    onFrame(0, totalOutFrames, invertPermU32ToI32(initPerm, count), 0);
-  }
+  device.queue.writeBuffer(simpleUniform, 0, new Uint32Array([width, count, 0, 0]));
 
   const proxK = proximityWeight <= 0.001
     ? 0
-    : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * size * size);
+    : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * count);
 
   const normalRounds = quality === 'fast' ? 1 : quality === 'high' ? 4 : 2;
-  const normalSchedule = buildStrideSchedule(size, normalRounds, Math.max(0.18, 0.42 - proximityWeight * 0.16));
-  const firstCustomSchedule = buildStrideSchedule(size, Math.max(4, normalRounds * 2), 0.5);
+  const normalSchedule = buildStrideSchedule(width, height, normalRounds, Math.max(0.18, 0.42 - proximityWeight * 0.16));
+  const firstCustomSchedule = buildStrideSchedule(width, height, Math.max(4, normalRounds * 2), 0.5);
 
   const UNIFORM_STRIDE = 256;
   const maxPasses = Math.max(normalSchedule.length, firstCustomSchedule.length);
@@ -526,92 +590,131 @@ export async function solveVideoWebGPU({
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const wg = Math.ceil(size / 16);
+  // Pre-build uniform bytes for normal frames ONCE (reused across all frames!)
+  const normalUniformBytes = packUniformBatch(normalSchedule, 0, normalSchedule.length, width, height, proxK, 0, UNIFORM_STRIDE);
+  const firstCustomUniformBytes = hasCustomPalette
+    ? packUniformBatch(firstCustomSchedule, 0, firstCustomSchedule.length, width, height, proxK * 0.35, 0, UNIFORM_STRIDE)
+    : null;
+
+  const swapBG = device.createBindGroup({
+    layout: swapBGL,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 48 } },
+      { binding: 1, resource: { buffer: srcBuf } },
+      { binding: 2, resource: { buffer: dstBuf } },
+      { binding: 3, resource: { buffer: lockBuf } },
+      { binding: 4, resource: { buffer: prevBuf } },
+      { binding: 5, resource: { buffer: permBuf } },
+    ],
+  });
+
+  const prevBG = device.createBindGroup({
+    layout: prevPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: simpleUniform } },
+      { binding: 1, resource: { buffer: permBuf } },
+      { binding: 2, resource: { buffer: prevBuf } },
+    ],
+  });
+
+  const invertBG = device.createBindGroup({
+    layout: invertPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: simpleUniform } },
+      { binding: 1, resource: { buffer: permBuf } },
+      { binding: 2, resource: { buffer: invBuf } },
+    ],
+  });
+
+  if (!hasCustomPalette || includePaletteIntro) {
+    onFrame(0, totalOutFrames, new Int32Array(initPerm), 0);
+  }
+
+  const wgX = Math.ceil(width / 16);
+  const wgY = Math.ceil(height / 16);
   const wg1d = Math.ceil(count / 256);
   const startVideoIdx = hasCustomPalette ? 0 : 1;
 
+  // Upload normal uniforms upfront if no custom first-frame override
+  if (!hasCustomPalette) {
+    device.queue.writeBuffer(uniformBuf, 0, normalUniformBytes);
+  }
+
+  let pending = null; // { bufIdx, outIdx, dstRgba, f }
+
+  const flushPending = async () => {
+    if (!pending) return;
+    const { bufIdx, outIdx, dstRgba, f } = pending;
+    pending = null;
+    const rb = readBufs[bufIdx];
+    await rb.mapAsync(GPUMapMode.READ);
+    const s2t = new Int32Array(rb.getMappedRange()).slice();
+    rb.unmap();
+    const { avgColorError } = computeFastStats(s2t, conservedRgba, dstRgba, count);
+    framesRgba[f] = null;
+    onFrame(outIdx, totalOutFrames, s2t, avgColorError);
+  };
+
+  const cleanup = () => {
+    srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
+    permBuf.destroy(); invBuf.destroy();
+    readBufs[0].destroy(); readBufs[1].destroy();
+    uniformBuf.destroy(); simpleUniform.destroy();
+  };
+
   for (let f = startVideoIdx; f < videoFrameCount; f++) {
     if (isCancelled && isCancelled()) {
-      srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
-      permBuf.destroy(); readBuf.destroy(); uniformBuf.destroy(); simpleUniform.destroy();
+      if (pending) {
+        try { await readBufs[pending.bufIdx].mapAsync(GPUMapMode.READ); readBufs[pending.bufIdx].unmap(); } catch {}
+      }
+      cleanup();
       return null;
     }
 
     const dstRgba = framesRgba[f];
-    device.queue.writeBuffer(dstBuf, 0, packRgbaToU32(dstRgba));
-
     const isFirstCustom = hasCustomPalette && f === 0;
     const sched = isFirstCustom ? firstCustomSchedule : normalSchedule;
-    const frameProxK = isFirstCustom ? proxK * 0.35 : proxK;
 
-    // Upload uniform table for this frame's passes
-    const uBytes = new ArrayBuffer(sched.length * UNIFORM_STRIDE);
-    for (let i = 0; i < sched.length; i++) {
-      const step = sched[i];
-      const base = i * UNIFORM_STRIDE;
-      const u32v = new Uint32Array(uBytes, base, 12);
-      const i32v = new Int32Array(uBytes, base, 12);
-      const f32v = new Float32Array(uBytes, base, 12);
-      u32v[0] = size;
-      i32v[1] = step.dx;
-      i32v[2] = step.dy;
-      u32v[3] = step.ox;
-      u32v[4] = step.oy;
-      u32v[5] = step.axisMode;
-      u32v[6] = step.stride;
-      u32v[7] = 0;
-      f32v[8] = frameProxK;
-      f32v[9] = 0;
-      f32v[10] = 0;
-      f32v[11] = 0;
+    if (isFirstCustom) {
+      device.queue.writeBuffer(uniformBuf, 0, firstCustomUniformBytes);
+    } else if (hasCustomPalette && f === 1) {
+      device.queue.writeBuffer(uniformBuf, 0, normalUniformBytes);
     }
-    device.queue.writeBuffer(uniformBuf, 0, uBytes);
 
+    device.queue.writeBuffer(dstBuf, 0, packRgbaToU32(dstRgba));
+
+    const bufIdx = f & 1;
     const enc = device.createCommandEncoder();
 
-    // Update prevPos[] on GPU from current perm[]
-    const pPass = enc.beginComputePass();
-    pPass.setPipeline(prevPipeline);
-    pPass.setBindGroup(0, prevBindGroup);
-    pPass.dispatchWorkgroups(wg1d);
-    pPass.end();
+    // ONE compute pass: update prevPos -> all strided swaps -> invert perm!
+    const pass = enc.beginComputePass();
+    pass.setPipeline(prevPipeline);
+    pass.setBindGroup(0, prevBG);
+    pass.dispatchWorkgroups(wg1d);
 
-    // Dispatch all disjoint pairwise swap passes for this frame
+    pass.setPipeline(swapPipeline);
     for (let i = 0; i < sched.length; i++) {
-      const bg = device.createBindGroup({
-        layout: swapPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf, offset: i * UNIFORM_STRIDE, size: 48 } },
-          { binding: 1, resource: { buffer: srcBuf } },
-          { binding: 2, resource: { buffer: dstBuf } },
-          { binding: 3, resource: { buffer: lockBuf } },
-          { binding: 4, resource: { buffer: prevBuf } },
-          { binding: 5, resource: { buffer: permBuf } },
-        ],
-      });
-      const pass = enc.beginComputePass();
-      pass.setPipeline(swapPipeline);
-      pass.setBindGroup(0, bg);
-      pass.dispatchWorkgroups(wg, wg);
-      pass.end();
+      pass.setBindGroup(0, swapBG, [i * UNIFORM_STRIDE]);
+      pass.dispatchWorkgroups(wgX, wgY);
     }
 
-    enc.copyBufferToBuffer(permBuf, 0, readBuf, 0, byteLen);
+    pass.setPipeline(invertPipeline);
+    pass.setBindGroup(0, invertBG);
+    pass.dispatchWorkgroups(wg1d);
+    pass.end();
+
+    enc.copyBufferToBuffer(invBuf, 0, readBufs[bufIdx], 0, byteLen);
     device.queue.submit([enc.finish()]);
 
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const permCopy = new Uint32Array(readBuf.getMappedRange()).slice();
-    readBuf.unmap();
-
-    const { avgColorError } = computeStatsFromPerm(permCopy, conservedRgba, dstRgba, count);
-    framesRgba[f] = null; // Free frame RGBA immediately
+    // While GPU solves frame `f`, read back frame `f - 1` from the other buffer!
+    await flushPending();
 
     const outIdx = hasCustomPalette && includePaletteIntro ? f + 1 : f;
-    onFrame(outIdx, totalOutFrames, invertPermU32ToI32(permCopy, count), avgColorError);
+    pending = { bufIdx, outIdx, dstRgba, f };
   }
 
-  srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
-  permBuf.destroy(); readBuf.destroy(); uniformBuf.destroy(); simpleUniform.destroy();
+  await flushPending();
+  cleanup();
 
   return {
     totalFrames: totalOutFrames,

@@ -148,18 +148,18 @@
 
           <div class="field">
             <div class="field-row">
-              <label for="resolutionSelect">Grid Resolution</label>
+              <label for="resolutionSelect">Max Resolution (Native Aspect)</label>
               <span class="value-badge" id="resolutionBadge">128 × 128</span>
             </div>
             <select id="resolutionSelect">
-              <option value="64">64 × 64 (4,096 px — Ultra Fast)</option>
-              <option value="96">96 × 96 (9,216 px — Fast)</option>
-              <option value="128" selected>128 × 128 (16,384 px — Balanced)</option>
-              <option value="160">160 × 160 (25,600 px — Sharp)</option>
-              <option value="192">192 × 192 (36,864 px — Crisp)</option>
-              <option value="256">256 × 256 (65,536 px — High Res)</option>
-              <option value="384">384 × 384 (147,456 px — Ultra HD)</option>
-              <option value="512">512 × 512 (262,144 px — Native 512p)</option>
+              <option value="64">64 px (Ultra Fast)</option>
+              <option value="96">96 px (Fast)</option>
+              <option value="128" selected>128 px (Balanced)</option>
+              <option value="160">160 px (Sharp)</option>
+              <option value="192">192 px (Crisp)</option>
+              <option value="256">256 px (High Res)</option>
+              <option value="384">384 px (Ultra HD)</option>
+              <option value="512">512 px (Native 512p)</option>
             </select>
           </div>
 
@@ -184,9 +184,9 @@
               </select>
             </div>
             <div class="field">
-              <label for="cropModeSelect">Video Crop</label>
+              <label for="cropModeSelect">Palette Framing</label>
               <select id="cropModeSelect">
-                <option value="cover" selected>Center Crop</option>
+                <option value="cover" selected>Fill Aspect</option>
                 <option value="contain">Fit (Letterbox)</option>
                 <option value="stretch">Stretch</option>
               </select>

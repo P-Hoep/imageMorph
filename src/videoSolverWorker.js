@@ -43,13 +43,18 @@ self.onmessage = (event) => {
   const {
     jobId,
     size,
+    width: inW,
+    height: inH,
     framesRgba,
     paletteRgba = null,
     includePaletteIntro = false,
     proximityWeight = 0.25,
     quality = 'balanced',
   } = event.data;
-  const count = size * size;
+  const width = inW || size;
+  const height = inH || size;
+  const maxDim = Math.max(width, height);
+  const count = width * height;
   const videoFrameCount = framesRgba.length;
   const t0 = performance.now();
 
@@ -79,18 +84,16 @@ self.onmessage = (event) => {
   // Proximity scale measured from each pixel's PREVIOUS frame position
   const proxK = proximityWeight <= 0.001
     ? 0
-    : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * size * size);
+    : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * count);
 
-  // Per-frame pass count: because consecutive video frames are coherent,
-  // warm-starting from the previous frame converges in far fewer passes!
-  const resScale = size <= 96 ? 1.0 : size <= 128 ? 0.85 : size <= 192 ? 0.62 : size <= 256 ? 0.45 : size <= 384 ? 0.30 : 0.22;
+  const resScale = maxDim <= 96 ? 1.0 : maxDim <= 128 ? 0.85 : maxDim <= 192 ? 0.62 : maxDim <= 256 ? 0.45 : maxDim <= 384 ? 0.30 : 0.22;
   const basePasses = quality === 'fast' ? 16 : quality === 'high' ? 48 : 28;
   const passesPerFrame = Math.max(6, Math.round(basePasses * resScale));
-  const attemptsPerPass = Math.round(count * (size >= 384 ? 1.15 : 1.5));
+  const attemptsPerPass = Math.round(count * (maxDim >= 384 ? 1.15 : 1.5));
 
   const prevX = new Int16Array(count);
   const prevY = new Int16Array(count);
-  const rng = createRng(77123 + size);
+  const rng = createRng(77123 + width * 17 + height);
 
   // When using a custom palette image, we also solve video frame 0 (not just 1..K-1)
   const startVideoIdx = hasCustomPalette ? 0 : 1;
@@ -103,8 +106,8 @@ self.onmessage = (event) => {
     // Record where every source pixel currently sits at the end of previous frame
     for (let t = 0; t < count; t++) {
       const s = perm[t];
-      prevX[s] = t % size;
-      prevY[s] = (t / size) | 0;
+      prevX[s] = t % width;
+      prevY[s] = (t / width) | 0;
     }
 
     // First frame adapted from a custom palette gets extra passes & full radius for crisp convergence
@@ -113,8 +116,8 @@ self.onmessage = (event) => {
       ? Math.max(passesPerFrame * 2, Math.round(64 * resScale))
       : passesPerFrame;
     const startRadius = isFirstCustomAdapt
-      ? size
-      : Math.max(6, Math.round(size * (0.55 - proximityWeight * 0.25)));
+      ? maxDim
+      : Math.max(6, Math.round(maxDim * (0.55 - proximityWeight * 0.25)));
     const frameProxK = isFirstCustomAdapt ? proxK * 0.35 : proxK;
 
     for (let pass = 0; pass < framePasses; pass++) {
@@ -130,11 +133,11 @@ self.onmessage = (event) => {
         if (rng() < globalChance) {
           b = (rng() * count) | 0;
         } else {
-          let bx = (a % size) + (((rng() * 2 - 1) * maxRadius) | 0);
-          let by = ((a / size) | 0) + (((rng() * 2 - 1) * maxRadius) | 0);
-          if (bx < 0) bx = 0; else if (bx >= size) bx = size - 1;
-          if (by < 0) by = 0; else if (by >= size) by = size - 1;
-          b = by * size + bx;
+          let bx = (a % width) + (((rng() * 2 - 1) * maxRadius) | 0);
+          let by = ((a / width) | 0) + (((rng() * 2 - 1) * maxRadius) | 0);
+          if (bx < 0) bx = 0; else if (bx >= width) bx = width - 1;
+          if (by < 0) by = 0; else if (by >= height) by = height - 1;
+          b = by * width + bx;
         }
         if (a === b) continue;
 
@@ -160,8 +163,8 @@ self.onmessage = (event) => {
         swp += (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
 
         if (frameProxK > 0) {
-          const ax = a % size, ay = (a / size) | 0;
-          const bx = b % size, by = (b / size) | 0;
+          const ax = a % width, ay = (a / width) | 0;
+          const bx = b % width, by = (b / width) | 0;
           const dxa = prevX[sa] - ax, dya = prevY[sa] - ay;
           const dxb = prevX[sb] - bx, dyb = prevY[sb] - by;
           cur += frameProxK * (dxa * dxa + dya * dya + dxb * dxb + dyb * dyb);

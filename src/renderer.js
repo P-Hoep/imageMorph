@@ -295,7 +295,7 @@ const JFA_SHADE_FRAG_SRC = `#version 300 es
 precision highp float;
 uniform sampler2D u_posTex;
 uniform sampler2D u_colTex;
-uniform float u_canvasSize;
+uniform vec2 u_canvasSize;
 uniform float u_jfaSize;
 uniform float u_edgeStrength;
 
@@ -303,7 +303,7 @@ out vec4 outColor;
 
 void main() {
   // Flip Y so top of image (a_pos.y = 0) renders at top of canvas
-  vec2 uv = vec2(gl_FragCoord.x / u_canvasSize, 1.0 - gl_FragCoord.y / u_canvasSize);
+  vec2 uv = vec2(gl_FragCoord.x / u_canvasSize.x, 1.0 - gl_FragCoord.y / u_canvasSize.y);
   vec4 col = texture(u_colTex, uv);
   vec3 rgb = col.a > 0.5 ? col.rgb : vec3(0.035, 0.043, 0.075);
 
@@ -325,9 +325,12 @@ export class MorphRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.size = 0;
+    this.gridW = 0;
+    this.gridH = 0;
     this.count = 0;
     this.stationaryCount = 0; // indices [0 .. stationaryCount - 1] never move
-    this.cssPixels = 680;
+    this.cssWidth = 680;
+    this.cssHeight = 680;
 
     // Geometry & color data (ordered: stationary first, then moving)
     this.sx = null;
@@ -533,29 +536,33 @@ export class MorphRenderer {
     this.uJfaShadeEdge = gl.getUniformLocation(this.jfaShadeProgram, 'u_edgeStrength');
   }
 
-  resize(cssPixels) {
-    this.cssPixels = cssPixels;
+  resize(cssWidth, cssHeight = cssWidth) {
+    this.cssWidth = cssWidth;
+    this.cssHeight = cssHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    // Ensure canvas backing store is at least as sharp as the grid resolution (up to 1024px)
-    const desired = Math.min(1024, Math.max(this.size || 256, Math.round(cssPixels * dpr)));
-    const px = Math.max(256, desired);
-    if (this.canvas.width !== px || this.canvas.height !== px) {
-      this.canvas.width = px;
-      this.canvas.height = px;
+    const desiredW = Math.min(1024, Math.max(this.gridW || 256, Math.round(cssWidth * dpr)));
+    const desiredH = Math.min(1024, Math.max(this.gridH || 256, Math.round(cssHeight * dpr)));
+    const pxW = Math.max(128, desiredW);
+    const pxH = Math.max(128, desiredH);
+    if (this.canvas.width !== pxW || this.canvas.height !== pxH) {
+      this.canvas.width = pxW;
+      this.canvas.height = pxH;
       if (this.gl) {
-        this.gl.viewport(0, 0, px, px);
+        this.gl.viewport(0, 0, pxW, pxH);
       }
     }
   }
 
   setData(size, srcRgba, dstRgba, sourceToTarget, snapshots) {
     this.size = size;
+    this.gridW = size;
+    this.gridH = size;
     const count = size * size;
     this.count = count;
     this.snapshots = snapshots || [];
 
     // Re-check canvas backing resolution for high-res grids (e.g. 512x512)
-    this.resize(this.cssPixels);
+    this.resize(this.cssWidth, this.cssHeight);
 
     // Partition into stationary pixels [0..stationaryCount-1] and moving pixels [stationaryCount..count-1]
     // so stationary pixels stay rock-solid underneath and moving pixels glide cleanly on top!
@@ -1827,7 +1834,10 @@ export class MorphRenderer {
 
     gl.useProgram(this.program);
 
-    const cellPx = this.canvas.width / this.size;
+    const cellPx = Math.max(
+      this.canvas.width / Math.max(1, this.gridW || this.size),
+      this.canvas.height / Math.max(1, this.gridH || this.size)
+    );
     const baseSize = this.shape === 'square' || this.shape === 'voronoi'
       ? Math.max(1.0, Math.ceil(cellPx * 1.04))
       : Math.max(1.0, cellPx * 1.08);
@@ -1889,7 +1899,7 @@ export class MorphRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.jfaColTex[readIdx]);
     gl.uniform1i(this.uJfaShadePos, 0);
     gl.uniform1i(this.uJfaShadeCol, 1);
-    gl.uniform1f(this.uJfaShadeCanvasSize, this.canvas.width);
+    gl.uniform2f(this.uJfaShadeCanvasSize, this.canvas.width, this.canvas.height);
     gl.uniform1f(this.uJfaShadeJfaSize, N);
     // Subtle polygon edge bevel peaks mid-morph and fades cleanly to 0 at endpoints
     gl.uniform1f(this.uJfaShadeEdge, Math.sin(Math.PI * progress));
@@ -1912,7 +1922,10 @@ export class MorphRenderer {
       ctx.fillRect(0, 0, W, H);
     }
 
-    const cell = Math.max(1, Math.ceil((W / this.size) * 1.05));
+    const cell = Math.max(
+      1,
+      Math.ceil(Math.max(W / Math.max(1, this.gridW || this.size), H / Math.max(1, this.gridH || this.size)) * 1.05)
+    );
     const pos = this.posBuf;
     const col = this.colBuf;
     const scl = this.scaleBuf;
@@ -1938,16 +1951,18 @@ export class MorphRenderer {
   }
 
   /**
-   * Initializes GPU buffers once for a multi-frame video where EVERY frame
-   * uses the exact pixel colors from Frame 0 (`frame0Rgba`).
+   * Initializes GPU buffers once for a rectangular (gridW x gridH) video where
+   * EVERY frame uses the exact pixel colors from the conserved source (`frame0Rgba`).
    */
-  initVideoSource(size, frame0Rgba) {
-    this.size = size;
-    const count = size * size;
+  initVideoSource(gridW, gridH, frame0Rgba) {
+    this.gridW = gridW;
+    this.gridH = gridH;
+    this.size = Math.max(gridW, gridH);
+    const count = gridW * gridH;
     this.count = count;
     this.stationaryCount = 0;
 
-    this.resize(this.cssPixels);
+    this.resize(this.cssWidth, this.cssHeight);
 
     this.srcRgb = new Float32Array(count * 3);
     this.seeds = new Float32Array(count);
@@ -1955,14 +1970,15 @@ export class MorphRenderer {
     this.colBuf = new Float32Array(count * 3);
     this.scaleBuf = new Float32Array(count);
 
-    const invN = 1 / size;
+    const invW = 1 / gridW;
+    const invH = 1 / gridH;
     let rng = 135792468;
     for (let s = 0; s < count; s++) {
-      const gx = s % size;
-      const gy = (s / size) | 0;
+      const gx = s % gridW;
+      const gy = (s / gridW) | 0;
       const i2 = s << 1;
-      this.posBuf[i2] = (gx + 0.5) * invN;
-      this.posBuf[i2 + 1] = (gy + 0.5) * invN;
+      this.posBuf[i2] = (gx + 0.5) * invW;
+      this.posBuf[i2 + 1] = (gy + 0.5) * invH;
       this.scaleBuf[s] = 1.0;
 
       const so = s << 2;
@@ -1981,13 +1997,15 @@ export class MorphRenderer {
   }
 
   /**
-   * Renders a smooth sub-frame interpolation between two keyframe permutations
+   * Renders a smooth sub-frame interpolation between two rectangular keyframe permutations
    * `permA` and `permB` (both Int32Array mapping sourceIdx -> targetSlot) at `frac` in [0, 1].
    */
   renderVideoInterpolated(permA, permB, frac, style = 'smooth') {
     if (!this.count || !permA || !permB) return;
-    const size = this.size;
-    const invN = 1 / size;
+    const gridW = this.gridW || this.size;
+    const gridH = this.gridH || this.size;
+    const invW = 1 / gridW;
+    const invH = 1 / gridH;
     const pos = this.posBuf;
     const scl = this.scaleBuf;
     const seeds = this.seeds;
@@ -1999,8 +2017,8 @@ export class MorphRenderer {
     for (let s = 0; s < this.count; s++) {
       const a = permA[s];
       const b = permB[s];
-      const ax = ((a % size) + 0.5) * invN;
-      const ay = (((a / size) | 0) + 0.5) * invN;
+      const ax = ((a % gridW) + 0.5) * invW;
+      const ay = (((a / gridW) | 0) + 0.5) * invH;
 
       const i2 = s << 1;
       if (a === b || f <= 0.0001) {
@@ -2010,8 +2028,8 @@ export class MorphRenderer {
         continue;
       }
 
-      const bx = ((b % size) + 0.5) * invN;
-      const by = (((b / size) | 0) + 0.5) * invN;
+      const bx = ((b % gridW) + 0.5) * invW;
+      const by = (((b / gridW) | 0) + 0.5) * invH;
       const dx = bx - ax;
       const dy = by - ay;
       let x = ax + dx * u;
