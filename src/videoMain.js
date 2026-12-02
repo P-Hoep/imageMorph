@@ -152,6 +152,7 @@ const timelineFrameLabel = document.getElementById('timelineFrameLabel');
 const speedSlider = document.getElementById('speedSlider');
 const speedValue = document.getElementById('speedValue');
 
+const vibePresets = document.getElementById('vibePresets');
 const interpStyleList = document.getElementById('interpStyleList');
 const shapeSegmented = document.getElementById('shapeSegmented');
 const trailsToggle = document.getElementById('trailsToggle');
@@ -369,6 +370,184 @@ function renderDemoFrame(demoId, tNorm, size) {
       ctx.arc(bx, by, size * b.r, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (demoId === 'tunnel') {
+    ctx.fillStyle = '#060414';
+    ctx.fillRect(0, 0, size, size);
+    const cols = ['#00f5d4', '#ff006e', '#ffbe0b', '#3a86ff', '#8338ec'];
+    const rings = 12;
+    for (let i = rings; i >= 0; i--) {
+      const phase = ((i / rings) + tNorm) % 1;
+      const r = Math.pow(phase, 1.8) * size * 0.78;
+      ctx.strokeStyle = cols[i % cols.length];
+      ctx.lineWidth = Math.max(2, size * (0.008 + phase * 0.032));
+      ctx.beginPath();
+      const sides = 6;
+      const rot = a * 0.5 + i * 0.22;
+      for (let s = 0; s <= sides; s++) {
+        const ang = (s / sides) * Math.PI * 2 + rot;
+        const px = size * 0.5 + Math.cos(ang) * r;
+        const py = size * 0.5 + Math.sin(ang) * r;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+  } else if (demoId === 'lava') {
+    const bg = ctx.createLinearGradient(0, 0, 0, size);
+    bg.addColorStop(0, '#1a0730');
+    bg.addColorStop(0.5, '#3c096c');
+    bg.addColorStop(1, '#10002b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+    const blobs = [
+      { x: 0.34, y: 0.5 + Math.sin(a) * 0.32, r: 0.19, c1: '#ffbe0b', c2: '#fb5607' },
+      { x: 0.64, y: 0.5 + Math.cos(a * 1.0 + 1.2) * 0.32, r: 0.17, c1: '#ff006e', c2: '#ff7b00' },
+      { x: 0.50, y: 0.5 + Math.sin(a * 2.0 + 2.4) * 0.24, r: 0.15, c1: '#ffd60a', c2: '#ff006e' },
+      { x: 0.26, y: 0.5 + Math.cos(a * 2.0) * 0.26, r: 0.12, c1: '#ff9e00', c2: '#d90429' },
+      { x: 0.72, y: 0.5 - Math.sin(a) * 0.28, r: 0.13, c1: '#f72585', c2: '#ffbe0b' },
+    ];
+    for (const b of blobs) {
+      const g = ctx.createRadialGradient(size * b.x, size * b.y, size * 0.02, size * b.x, size * b.y, size * b.r);
+      g.addColorStop(0, b.c1);
+      g.addColorStop(0.75, b.c2);
+      g.addColorStop(1, 'rgba(255, 0, 110, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(size * b.x, size * b.y, size * b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (demoId === 'aurora') {
+    const sky = ctx.createLinearGradient(0, 0, 0, size);
+    sky.addColorStop(0, '#03071e');
+    sky.addColorStop(0.6, '#0a1931');
+    sky.addColorStop(1, '#040914');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, size, size);
+
+    const bands = [
+      { y: 0.30, col: '#00f5d4', amp: 0.09, freq: 3 },
+      { y: 0.42, col: '#38b000', amp: 0.08, freq: 4 },
+      { y: 0.52, col: '#9d4edd', amp: 0.07, freq: 2 },
+    ];
+    for (let b = 0; b < bands.length; b++) {
+      const bd = bands[b];
+      ctx.strokeStyle = bd.col;
+      ctx.lineWidth = size * 0.09;
+      ctx.globalAlpha = 0.65;
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += Math.max(2, size / 32)) {
+        const y = size * bd.y + Math.sin((x / size) * bd.freq * Math.PI + a + b * 1.4) * size * bd.amp;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // Pine ridge silhouette
+    ctx.fillStyle = '#050810';
+    ctx.beginPath();
+    ctx.moveTo(0, size);
+    ctx.lineTo(0, size * 0.78);
+    ctx.lineTo(size * 0.25, size * 0.68);
+    ctx.lineTo(size * 0.55, size * 0.79);
+    ctx.lineTo(size * 0.82, size * 0.66);
+    ctx.lineTo(size, size * 0.76);
+    ctx.lineTo(size, size);
+    ctx.closePath();
+    ctx.fill();
+  } else if (demoId === 'kaleido') {
+    ctx.fillStyle = '#0b0918';
+    ctx.fillRect(0, 0, size, size);
+    const cx = size * 0.5, cy = size * 0.5;
+    const cols = ['#ff006e', '#ffbe0b', '#00f5d4', '#3a86ff', '#fb5607', '#8338ec'];
+    const petals = 12;
+    for (let layer = 3; layer >= 1; layer--) {
+      const r = size * (0.14 + layer * 0.11);
+      const dir = layer % 2 === 0 ? -1 : 1;
+      for (let i = 0; i < petals; i++) {
+        const ang = (i / petals) * Math.PI * 2 + a * dir;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = cols[(i + layer) % cols.length];
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(r * 0.55, -r * 0.28, r, 0);
+        ctx.quadraticCurveTo(r * 0.55, r * 0.28, 0, 0);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  } else if (demoId === 'fireworks') {
+    ctx.fillStyle = '#070a1c';
+    ctx.fillRect(0, 0, size, size);
+    const bursts = [
+      { cx: 0.32, cy: 0.36, col: '#ff006e', ph: 0.0 },
+      { cx: 0.68, cy: 0.32, col: '#00f5d4', ph: 0.33 },
+      { cx: 0.50, cy: 0.62, col: '#ffbe0b', ph: 0.66 },
+    ];
+    for (const b of bursts) {
+      const p = (tNorm + b.ph) % 1;
+      const rad = Math.sin(p * Math.PI) * size * 0.26;
+      const sparks = 18;
+      ctx.fillStyle = b.col;
+      for (let s = 0; s < sparks; s++) {
+        const ang = (s / sparks) * Math.PI * 2 + p * 0.6;
+        const sx = size * b.cx + Math.cos(ang) * rad;
+        const sy = size * b.cy + Math.sin(ang) * rad + p * p * size * 0.08;
+        ctx.beginPath();
+        ctx.arc(sx, sy, size * (0.024 * (1 - p * 0.5)), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (demoId === 'lissajous') {
+    ctx.fillStyle = '#080b18';
+    ctx.fillRect(0, 0, size, size);
+    const steps = 120;
+    for (let i = 0; i < steps; i++) {
+      const u = (i / steps) * Math.PI * 2;
+      const x = size * (0.5 + Math.sin(3 * u + a) * 0.38);
+      const y = size * (0.5 + Math.sin(2 * u + a * 0.5) * 0.38);
+      const hue = Math.round(((i / steps) * 360 + tNorm * 360) % 360);
+      ctx.fillStyle = `hsl(${hue}, 95%, 60%)`;
+      ctx.beginPath();
+      ctx.arc(x, y, size * 0.036, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (demoId === 'jellyfish') {
+    const sea = ctx.createLinearGradient(0, 0, 0, size);
+    sea.addColorStop(0, '#03045e');
+    sea.addColorStop(1, '#020817');
+    ctx.fillStyle = sea;
+    ctx.fillRect(0, 0, size, size);
+    const jx = size * (0.5 + Math.sin(a) * 0.16);
+    const jy = size * (0.42 + Math.cos(a * 2) * 0.08);
+    const pulse = 1 + Math.sin(a * 2) * 0.14;
+    // Tentacles
+    ctx.strokeStyle = '#ff006e';
+    ctx.lineWidth = size * 0.02;
+    ctx.lineCap = 'round';
+    for (let t = -3; t <= 3; t++) {
+      ctx.beginPath();
+      ctx.moveTo(jx + t * size * 0.04, jy + size * 0.04);
+      ctx.quadraticCurveTo(
+        jx + t * size * 0.05 + Math.sin(a * 2 + t) * size * 0.06,
+        jy + size * 0.22,
+        jx + t * size * 0.06 + Math.cos(a * 2 + t) * size * 0.08,
+        jy + size * 0.38
+      );
+      ctx.stroke();
+    }
+    // Glowing bell
+    const bell = ctx.createRadialGradient(jx, jy - size * 0.04, size * 0.02, jx, jy, size * 0.22);
+    bell.addColorStop(0, '#fff3b0');
+    bell.addColorStop(0.45, '#00f5d4');
+    bell.addColorStop(1, '#7209b7');
+    ctx.fillStyle = bell;
+    ctx.beginPath();
+    ctx.ellipse(jx, jy, size * 0.2 * pulse, size * 0.15 / pulse, 0, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fill();
   } else {
     // 'solar' — Orbiting Solar System (vivid colors conserved nicely!)
     const bg = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.04, size * 0.5, size * 0.5, size * 0.72);
@@ -1099,6 +1278,32 @@ timelineSlider.addEventListener('input', () => {
 speedSlider.addEventListener('input', () => {
   state.speed = parseInt(speedSlider.value, 10) / 100;
   speedValue.textContent = `${state.speed.toFixed(1)}×`;
+});
+
+// Quick 1-click Vibe Presets (Style + Pixel Shape + Trails)
+vibePresets.addEventListener('click', (e) => {
+  const btn = e.target.closest('.chip-btn');
+  if (!btn) return;
+  const style = btn.dataset.style;
+  const shape = btn.dataset.shape;
+  const trails = btn.dataset.trails === '1';
+
+  state.interpStyle = style;
+  renderer.shape = shape;
+  renderer.trails = trails;
+  trailsToggle.checked = trails;
+  if (!trails) renderer.clearCanvas();
+
+  for (const el of vibePresets.querySelectorAll('.chip-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  for (const el of interpStyleList.querySelectorAll('.mode-card')) {
+    el.classList.toggle('active', el.dataset.style === style);
+  }
+  for (const el of shapeSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el.dataset.shape === shape);
+  }
+  renderCurrentPlayhead();
 });
 
 // Visual Controls
