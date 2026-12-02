@@ -218,8 +218,10 @@ function computeGridDims() {
 }
 
 function drawOriginalPiP(frameIdx) {
-  if (!pipToggle.checked || !state.pipThumbs[frameIdx]) return;
-  const imgData = new ImageData(state.pipThumbs[frameIdx], pipW, pipH);
+  if (!pipToggle.checked) return;
+  const thumb = state.pipThumbs[frameIdx];
+  if (!thumb || thumb.length !== pipW * pipH * 4) return;
+  const imgData = new ImageData(thumb, pipW, pipH);
   pipGridCtx.putImageData(imgData, 0, 0);
   pipCtx.imageSmoothingEnabled = true;
   pipCtx.drawImage(pipGridCanvas, 0, 0, pipCanvas.width, pipCanvas.height);
@@ -435,6 +437,7 @@ async function processVideo() {
   state.jobId++;
   const currentJob = state.jobId;
   state.isSolving = true;
+  state.pipThumbs = [];
   computeGridDims();
   updateFrameEstimateUI();
 
