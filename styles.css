@@ -180,6 +180,24 @@ html, body {
   display: block;
 }
 
+.palette-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--muted);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(34, 211, 238, 0.08));
+}
+
+.palette-placeholder[hidden],
+#paletteThumb[hidden],
+#paletteIntroRow[hidden] {
+  display: none;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;

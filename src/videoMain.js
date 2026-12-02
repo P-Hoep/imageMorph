@@ -1,4 +1,6 @@
 import { MorphRenderer } from './renderer.js';
+import { PRESETS, getPresetCanvas } from './presets.js';
+import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
 
 const INTERP_STYLES = [
   {
@@ -66,6 +68,16 @@ const demoSelect = document.getElementById('demoSelect');
 const videoLabel = document.getElementById('videoLabel');
 const videoMetaHint = document.getElementById('videoMetaHint');
 
+const paletteDropZone = document.getElementById('paletteDropZone');
+const paletteFileInput = document.getElementById('paletteFileInput');
+const paletteThumb = document.getElementById('paletteThumb');
+const palettePlaceholder = document.getElementById('palettePlaceholder');
+const paletteLabel = document.getElementById('paletteLabel');
+const btnUploadPalette = document.getElementById('btnUploadPalette');
+const palettePresetSelect = document.getElementById('palettePresetSelect');
+const paletteIntroRow = document.getElementById('paletteIntroRow');
+const paletteIntroToggle = document.getElementById('paletteIntroToggle');
+
 const fpsSlider = document.getElementById('fpsSlider');
 const fpsValue = document.getElementById('fpsValue');
 const startSecInput = document.getElementById('startSecInput');
@@ -114,6 +126,11 @@ const state = {
   demoId: 'solar',
   videoUrl: null,
   videoDuration: 3.0,
+
+  // Optional custom palette image (null = use Video Frame 1)
+  paletteImage: null,
+  paletteName: 'Video Frame 1 (Default)',
+  includePaletteIntro: true,
 
   size: 128,
   fps: 8,
@@ -402,13 +419,37 @@ async function processVideo() {
     return;
   }
 
-  // Keep only Frame 0 at full resolution + lightweight 64x64 PiP thumbs
-  state.frame0Rgba = new Uint8ClampedArray(frames[0]);
-  state.pipThumbs = pipThumbs;
-  state.perms = new Array(frames.length);
-  state.totalFrames = frames.length;
+  // Prepare optional custom palette image RGBA
+  let paletteRgba = null;
+  let paletteCopy = null;
+  if (state.paletteImage) {
+    paletteRgba = sampleImageToGrid(state.paletteImage, state.size, state.cropMode);
+    paletteCopy = new Uint8ClampedArray(paletteRgba);
+    if (state.includePaletteIntro) {
+      // Prepend a PiP thumbnail of the palette image for Frame 0 intro
+      const introCanvas = document.createElement('canvas');
+      introCanvas.width = PIP_SIZE;
+      introCanvas.height = PIP_SIZE;
+      const iCtx = introCanvas.getContext('2d', { willReadFrequently: true });
+      const sw = state.paletteImage.naturalWidth || state.paletteImage.width;
+      const sh = state.paletteImage.naturalHeight || state.paletteImage.height;
+      const side = Math.min(sw, sh);
+      iCtx.drawImage(state.paletteImage, (sw - side) * 0.5, (sh - side) * 0.5, side, side, 0, 0, PIP_SIZE, PIP_SIZE);
+      pipThumbs.unshift(iCtx.getImageData(0, 0, PIP_SIZE, PIP_SIZE).data);
+    }
+  }
 
-  // Initialize GPU renderer once with Frame 0's exact pixels!
+  const totalOutFrames = paletteCopy && state.includePaletteIntro
+    ? frames.length + 1
+    : frames.length;
+
+  // Keep only the conserved pixel source (palette or Frame 0) + lightweight 64x64 PiP thumbs
+  state.frame0Rgba = paletteCopy || new Uint8ClampedArray(frames[0]);
+  state.pipThumbs = pipThumbs;
+  state.perms = new Array(totalOutFrames);
+  state.totalFrames = totalOutFrames;
+
+  // Initialize GPU renderer once with the conserved pixel pool!
   renderer.initVideoSource(state.size, state.frame0Rgba);
   drawOriginalPiP(0);
 
@@ -465,11 +506,14 @@ async function processVideo() {
   };
 
   const transferables = frames.map((f) => f.buffer);
+  if (paletteRgba) transferables.push(paletteRgba.buffer);
   worker.postMessage(
     {
       jobId: currentJob,
       size: state.size,
       framesRgba: frames,
+      paletteRgba,
+      includePaletteIntro: state.includePaletteIntro,
       proximityWeight: state.proximityWeight,
       quality: state.quality,
     },
@@ -591,6 +635,90 @@ demoSelect.addEventListener('change', () => {
   videoLabel.textContent = demoSelect.options[demoSelect.selectedIndex].textContent;
   videoMetaHint.textContent = 'Built-in procedural demo';
   processVideo();
+});
+
+// Palette Image Upload & Preset Wiring
+function initPalettePresets() {
+  for (const preset of PRESETS) {
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = preset.name;
+    palettePresetSelect.appendChild(opt);
+  }
+}
+
+function updatePaletteUI() {
+  if (state.paletteImage) {
+    paletteThumb.src = renderThumbnailDataUrl(state.paletteImage, 140, state.cropMode);
+    paletteThumb.hidden = false;
+    palettePlaceholder.hidden = true;
+    paletteLabel.textContent = state.paletteName;
+    paletteIntroRow.hidden = false;
+  } else {
+    paletteThumb.hidden = true;
+    palettePlaceholder.hidden = false;
+    paletteLabel.textContent = 'Video Frame 1 (Default)';
+    paletteIntroRow.hidden = true;
+  }
+}
+
+async function handlePaletteFile(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  try {
+    const img = await loadImageFromFile(file);
+    state.paletteImage = img;
+    state.paletteName = file.name.replace(/\.[^.]+$/, '');
+    palettePresetSelect.value = '';
+    updatePaletteUI();
+    processVideo();
+  } catch {
+    alert('Could not load that image file. Please try PNG, JPG, or WebP.');
+  }
+}
+
+btnUploadPalette.addEventListener('click', (e) => {
+  e.stopPropagation();
+  paletteFileInput.click();
+});
+paletteDropZone.addEventListener('click', () => paletteFileInput.click());
+paletteFileInput.addEventListener('change', () => {
+  if (paletteFileInput.files && paletteFileInput.files[0]) {
+    handlePaletteFile(paletteFileInput.files[0]);
+    paletteFileInput.value = '';
+  }
+});
+paletteDropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  paletteDropZone.classList.add('dragover');
+});
+paletteDropZone.addEventListener('dragleave', () => paletteDropZone.classList.remove('dragover'));
+paletteDropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  paletteDropZone.classList.remove('dragover');
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+    handlePaletteFile(e.dataTransfer.files[0]);
+  }
+});
+
+palettePresetSelect.addEventListener('click', (e) => e.stopPropagation());
+palettePresetSelect.addEventListener('change', () => {
+  const id = palettePresetSelect.value;
+  if (!id) {
+    state.paletteImage = null;
+    state.paletteName = 'Video Frame 1 (Default)';
+  } else {
+    const preset = PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    state.paletteImage = getPresetCanvas(id);
+    state.paletteName = preset.name;
+  }
+  updatePaletteUI();
+  processVideo();
+});
+
+paletteIntroToggle.addEventListener('change', () => {
+  state.includePaletteIntro = paletteIntroToggle.checked;
+  if (state.paletteImage) processVideo();
 });
 
 // Controls Listeners
@@ -964,6 +1092,7 @@ function tick(now) {
 }
 
 // Boot
+initPalettePresets();
 initInterpCards();
 syncCanvasSize();
 processVideo();

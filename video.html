@@ -74,7 +74,35 @@
           </div>
 
           <div class="field-help">
-            <strong>Pixel Conservation:</strong> Frame 1 defines the exact pixel set. Every subsequent frame is reconstructed purely by shifting those same pixels.
+            <strong>Pixel Conservation:</strong> Choose either Video Frame 1 or an optional custom palette image—every frame of the video is built purely by shifting those exact pixels.
+          </div>
+
+          <!-- Optional Custom Color Palette Image -->
+          <div class="upload-card" id="paletteDropZone">
+            <input type="file" id="paletteFileInput" accept="image/*" hidden />
+            <div class="upload-thumb-wrap">
+              <img id="paletteThumb" alt="Palette preview" hidden />
+              <div class="palette-placeholder" id="palettePlaceholder">F1</div>
+              <span class="upload-tag">PALETTE</span>
+            </div>
+            <div class="upload-meta">
+              <div class="upload-title" id="paletteLabel">Video Frame 1 (Default)</div>
+              <div class="upload-hint">Optional: drop image to supply pixels</div>
+              <div class="upload-controls">
+                <button class="btn btn-sm" id="btnUploadPalette">Upload</button>
+                <select class="select-sm" id="palettePresetSelect" aria-label="Palette preset">
+                  <option value="">Use Frame 1</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="field toggle-row" id="paletteIntroRow" hidden>
+            <div>
+              <label for="paletteIntroToggle">Morph From Palette Intro</label>
+              <div class="field-help">Open on the palette image, then morph into Frame 1</div>
+            </div>
+            <input type="checkbox" id="paletteIntroToggle" class="switch" checked />
           </div>
         </section>
 

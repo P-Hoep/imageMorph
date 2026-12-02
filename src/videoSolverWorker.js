@@ -40,26 +40,41 @@ function invertPerm(targetToSource, count) {
 }
 
 self.onmessage = (event) => {
-  const { jobId, size, framesRgba, proximityWeight = 0.25, quality = 'balanced' } = event.data;
+  const {
+    jobId,
+    size,
+    framesRgba,
+    paletteRgba = null,
+    includePaletteIntro = false,
+    proximityWeight = 0.25,
+    quality = 'balanced',
+  } = event.data;
   const count = size * size;
-  const totalFrames = framesRgba.length;
+  const videoFrameCount = framesRgba.length;
   const t0 = performance.now();
 
-  // Frame 0 is the conserved pixel source for the entire video!
-  const src = extractRGB(framesRgba[0], count);
-  framesRgba[0] = null; // Free raw RGBA buffer immediately for long videos
+  const hasCustomPalette = !!paletteRgba;
+  // Conserved pixel pool for the ENTIRE video: either custom palette image or Frame 0
+  const src = extractRGB(hasCustomPalette ? paletteRgba : framesRgba[0], count);
+  if (!hasCustomPalette) framesRgba[0] = null;
   const srArr = src.r, sgArr = src.g, sbArr = src.b;
 
   // targetToSource[t] = source pixel index sitting at slot t
   const perm = new Int32Array(count);
   for (let i = 0; i < count; i++) perm[i] = i;
 
-  // Frame 0 identity mapping
-  const frame0Map = invertPerm(perm, count);
-  self.postMessage(
-    { type: 'frame', jobId, frameIndex: 0, totalFrames, sourceToTarget: frame0Map, avgError: 0 },
-    [frame0Map.buffer]
-  );
+  const totalOutFrames = hasCustomPalette && includePaletteIntro
+    ? videoFrameCount + 1
+    : videoFrameCount;
+
+  // Emit identity frame 0 if using Frame 0 as palette OR if palette intro is enabled
+  if (!hasCustomPalette || includePaletteIntro) {
+    const frame0Map = invertPerm(perm, count);
+    self.postMessage(
+      { type: 'frame', jobId, frameIndex: 0, totalFrames: totalOutFrames, sourceToTarget: frame0Map, avgError: 0 },
+      [frame0Map.buffer]
+    );
+  }
 
   // Proximity scale measured from each pixel's PREVIOUS frame position
   const proxK = proximityWeight <= 0.001
@@ -77,24 +92,37 @@ self.onmessage = (event) => {
   const prevY = new Int16Array(count);
   const rng = createRng(77123 + size);
 
-  for (let f = 1; f < totalFrames; f++) {
+  // When using a custom palette image, we also solve video frame 0 (not just 1..K-1)
+  const startVideoIdx = hasCustomPalette ? 0 : 1;
+
+  for (let f = startVideoIdx; f < videoFrameCount; f++) {
     const dst = extractRGB(framesRgba[f], count);
     framesRgba[f] = null; // Free raw RGBA buffer immediately to keep RAM low on full-length videos
     const drArr = dst.r, dgArr = dst.g, dbArr = dst.b;
 
-    // Record where every source pixel currently sits at the end of frame f-1
+    // Record where every source pixel currently sits at the end of previous frame
     for (let t = 0; t < count; t++) {
       const s = perm[t];
       prevX[s] = t % size;
       prevY[s] = (t / size) | 0;
     }
 
-    const startRadius = Math.max(6, Math.round(size * (0.55 - proximityWeight * 0.25)));
+    // First frame adapted from a custom palette gets extra passes & full radius for crisp convergence
+    const isFirstCustomAdapt = hasCustomPalette && f === 0;
+    const framePasses = isFirstCustomAdapt
+      ? Math.max(passesPerFrame * 2, Math.round(64 * resScale))
+      : passesPerFrame;
+    const startRadius = isFirstCustomAdapt
+      ? size
+      : Math.max(6, Math.round(size * (0.55 - proximityWeight * 0.25)));
+    const frameProxK = isFirstCustomAdapt ? proxK * 0.35 : proxK;
 
-    for (let pass = 0; pass < passesPerFrame; pass++) {
-      const p = pass / passesPerFrame;
+    for (let pass = 0; pass < framePasses; pass++) {
+      const p = pass / framePasses;
       const maxRadius = Math.max(2, Math.round(startRadius * Math.pow(1 - p * 0.88, 1.5)));
-      const globalChance = p < 0.45 ? 0.18 * (1 - proximityWeight * 0.7) : 0.06;
+      const globalChance = isFirstCustomAdapt
+        ? (p < 0.55 ? 0.28 : 0.10)
+        : (p < 0.45 ? 0.18 * (1 - proximityWeight * 0.7) : 0.06);
 
       for (let k = 0; k < attemptsPerPass; k++) {
         const a = (rng() * count) | 0;
@@ -131,16 +159,16 @@ self.onmessage = (event) => {
         rm = (srArr[sa] + drArr[b]) * 0.5;
         swp += (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
 
-        if (proxK > 0) {
+        if (frameProxK > 0) {
           const ax = a % size, ay = (a / size) | 0;
           const bx = b % size, by = (b / size) | 0;
           const dxa = prevX[sa] - ax, dya = prevY[sa] - ay;
           const dxb = prevX[sb] - bx, dyb = prevY[sb] - by;
-          cur += proxK * (dxa * dxa + dya * dya + dxb * dxb + dyb * dyb);
+          cur += frameProxK * (dxa * dxa + dya * dya + dxb * dxb + dyb * dyb);
 
           const sxa = prevX[sb] - ax, sya = prevY[sb] - ay;
           const sxb = prevX[sa] - bx, syb = prevY[sa] - by;
-          swp += proxK * (sxa * sxa + sya * sya + sxb * sxb + syb * syb);
+          swp += frameProxK * (sxa * sxa + sya * sya + sxb * sxb + syb * syb);
         }
 
         if (swp < cur) {
@@ -160,13 +188,14 @@ self.onmessage = (event) => {
       errSum += Math.sqrt((dr * dr + dg * dg + db * db) / 3);
     }
 
+    const outIdx = hasCustomPalette && includePaletteIntro ? f + 1 : f;
     const frameMap = invertPerm(perm, count);
     self.postMessage(
       {
         type: 'frame',
         jobId,
-        frameIndex: f,
-        totalFrames,
+        frameIndex: outIdx,
+        totalFrames: totalOutFrames,
         sourceToTarget: frameMap,
         avgError: errSum / count,
       },
@@ -177,7 +206,7 @@ self.onmessage = (event) => {
   self.postMessage({
     type: 'done',
     jobId,
-    totalFrames,
+    totalFrames: totalOutFrames,
     elapsedMs: Math.round(performance.now() - t0),
   });
 };
