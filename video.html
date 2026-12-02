@@ -312,6 +312,22 @@
             <input type="checkbox" id="trailsToggle" class="switch" />
           </div>
 
+          <div class="field">
+            <div class="field-row">
+              <label for="edgeInfluenceSlider">Sobel Edge Influence</label>
+              <span class="value-badge" id="edgeInfluenceValue">0%</span>
+            </div>
+            <input type="range" id="edgeInfluenceSlider" min="0" max="100" value="0" />
+            <div class="segmented" id="edgeBehaviorSegmented">
+              <button class="seg-btn active" data-edge="contour">Contour Flow</button>
+              <button class="seg-btn" data-edge="stagger">Edges First</button>
+              <button class="seg-btn" data-edge="glow">Edge Glow</button>
+            </div>
+            <div class="field-help">
+              Uses 3×3 Sobel edge detection to steer, stagger, or illuminate contour particles
+            </div>
+          </div>
+
           <div class="field toggle-row">
             <div>
               <label for="pipToggle">Show Original Preview</label>

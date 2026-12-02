@@ -395,6 +395,13 @@ export class MorphRenderer {
     this.trails = false;
     this.colorAssist = 0;
 
+    // Optional Sobel Edge Detection particle influence
+    this.edgeInfluence = 0;       // 0..1 (0 = off)
+    this.edgeBehavior = 'contour'; // 'contour' | 'stagger' | 'glow'
+    this.edgeMag = null;          // Float32Array (count) in 0..1
+    this.edgeTx = null;           // Float32Array (count) contour tangent X
+    this.edgeTy = null;           // Float32Array (count) contour tangent Y
+
     this.gl = canvas.getContext('webgl2', {
       antialias: false,
       alpha: false,
@@ -671,6 +678,9 @@ export class MorphRenderer {
     this._seedConwayFromSource();
     this.trailMap.fill(0);
 
+    // Precompute Sobel edge magnitude & contour tangent field from source + target
+    this._computeSobelEdges(size, size, srcRgba, dstRgba, this.origIndexOf, sourceToTarget);
+
     this.resetPhysics(0);
     this.colorsDirty = true;
     this._uploadInitialBuffers();
@@ -747,6 +757,151 @@ export class MorphRenderer {
     if (aliveTotal < 80) {
       this._seedConwayFromSource();
     }
+  }
+
+  /**
+   * Computes a fast 3x3 Sobel edge magnitude & unit contour-tangent field
+   * (tangent = (-Gy, Gx) / |G|) so particles can flow along, stagger by, or highlight edges.
+   */
+  _computeSobelEdges(w, h, srcRgba, dstRgba, origIndexOf = null, sourceToTarget = null) {
+    const count = w * h;
+    this.edgeMag = new Float32Array(count);
+    this.edgeTx = new Float32Array(count);
+    this.edgeTy = new Float32Array(count);
+
+    const lumSrc = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const o = i << 2;
+      lumSrc[i] = (0.299 * srcRgba[o] + 0.587 * srcRgba[o + 1] + 0.114 * srcRgba[o + 2]) / 255;
+    }
+
+    let lumDst = null;
+    if (dstRgba) {
+      lumDst = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        const o = i << 2;
+        lumDst[i] = (0.299 * dstRgba[o] + 0.587 * dstRgba[o + 1] + 0.114 * dstRgba[o + 2]) / 255;
+      }
+    }
+
+    const sampleSobel = (lum, x, y) => {
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x < w - 1 ? x + 1 : w - 1;
+      const ym = (y > 0 ? y - 1 : 0) * w;
+      const y0 = y * w;
+      const yp = (y < h - 1 ? y + 1 : h - 1) * w;
+
+      const gx =
+        -lum[ym + xm] + lum[ym + xp]
+        - 2 * lum[y0 + xm] + 2 * lum[y0 + xp]
+        - lum[yp + xm] + lum[yp + xp];
+      const gy =
+        -lum[ym + xm] - 2 * lum[ym + x] - lum[ym + xp]
+        + lum[yp + xm] + 2 * lum[yp + x] + lum[yp + xp];
+      return [gx, gy];
+    };
+
+    for (let idx = 0; idx < count; idx++) {
+      const s = origIndexOf ? origIndexOf[idx] : idx;
+      const sx = s % w;
+      const sy = (s / w) | 0;
+      let [gx, gy] = sampleSobel(lumSrc, sx, sy);
+
+      if (lumDst && sourceToTarget) {
+        const t = sourceToTarget[s];
+        const tx = t % w;
+        const ty = (t / w) | 0;
+        const [dgx, dgy] = sampleSobel(lumDst, tx, ty);
+        gx = (gx + dgx) * 0.5;
+        gy = (gy + dgy) * 0.5;
+      }
+
+      const mag = Math.hypot(gx, gy);
+      const normMag = Math.min(1.0, mag * 1.45);
+      this.edgeMag[idx] = normMag;
+      if (mag > 0.001) {
+        // Contour tangent = perpendicular to gradient (-gy, gx)
+        this.edgeTx[idx] = -gy / mag;
+        this.edgeTy[idx] = gx / mag;
+      }
+    }
+  }
+
+  /**
+   * Modulates current frame positions/scales/colors using the Sobel edge field.
+   */
+  _applyEdgeInfluence(progress, isVideo = false) {
+    if (this.edgeInfluence <= 0.001 || !this.edgeMag) return false;
+    const strength = this.edgeInfluence;
+    const env = Math.sin(Math.PI * clamp01(progress));
+    if (env <= 0.001 && !isVideo) return false;
+    const activeEnv = isVideo ? Math.max(0.45, env) : env;
+
+    const start = isVideo ? 0 : this.stationaryCount;
+    const pos = this.posBuf;
+    const scl = this.scaleBuf;
+    const mag = this.edgeMag;
+    const etx = this.edgeTx;
+    const ety = this.edgeTy;
+
+    if (this.edgeBehavior === 'contour') {
+      // Flow particles smoothly along Sobel contour tangents
+      const amp = 0.048 * strength * activeEnv;
+      for (let i = start; i < this.count; i++) {
+        const m = mag[i];
+        if (m < 0.08) continue;
+        const i2 = i << 1;
+        pos[i2] = clamp01(pos[i2] + etx[i] * m * amp);
+        pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[i] * m * amp);
+        scl[i] += m * 0.22 * strength * activeEnv;
+      }
+      return false;
+    } else if (this.edgeBehavior === 'stagger') {
+      // Edges race ahead to sketch the target silhouette first, interior fills trail behind!
+      if (!isVideo && this.tx && this.ty) {
+        for (let i = start; i < this.count; i++) {
+          const m = mag[i];
+          const pull = (m - 0.25) * 0.55 * strength * activeEnv;
+          const i2 = i << 1;
+          if (pull > 0) {
+            pos[i2] += (this.tx[i] - pos[i2]) * pull;
+            pos[i2 + 1] += (this.ty[i] - pos[i2 + 1]) * pull;
+            scl[i] += m * 0.28 * strength * activeEnv;
+          } else {
+            pos[i2] += (this.sx[i] - pos[i2]) * (-pull * 0.65);
+            pos[i2 + 1] += (this.sy[i] - pos[i2 + 1]) * (-pull * 0.65);
+          }
+        }
+      } else {
+        // Video stagger: high-edge pixels pop sharply while smooth areas softly drift along contours
+        const amp = 0.03 * strength * activeEnv;
+        for (let i = 0; i < this.count; i++) {
+          const m = mag[i];
+          const i2 = i << 1;
+          pos[i2] = clamp01(pos[i2] + etx[i] * (1.0 - m) * amp);
+          pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[i] * (1.0 - m) * amp);
+          scl[i] += m * 0.35 * strength * activeEnv;
+        }
+      }
+      return false;
+    } else if (this.edgeBehavior === 'glow') {
+      // Swell & subtly illuminate Sobel edge particles mid-morph while interior recedes
+      const col = this.colBuf;
+      const boost = 0.42 * strength * activeEnv;
+      for (let i = 0; i < this.count; i++) {
+        const m = mag[i];
+        scl[i] += m * 0.42 * strength * activeEnv;
+        if (m > 0.14) {
+          const c3 = i * 3;
+          const b = m * boost;
+          col[c3] = Math.min(1.0, col[c3] + b);
+          col[c3 + 1] = Math.min(1.0, col[c3 + 1] + b);
+          col[c3 + 2] = Math.min(1.0, col[c3 + 2] + b);
+        }
+      }
+      return true; // signal color buffer needs upload
+    }
+    return false;
   }
 
   resetPhysics(progress = 0) {
@@ -842,7 +997,7 @@ export class MorphRenderer {
         break;
     }
 
-    // Only update & upload color buffer when colorAssist > 0 or colorsDirty
+    // Only update & upload color buffer when colorAssist > 0, edge glow active, or colorsDirty
     let uploadColors = this.colorsDirty;
     if (this.colorAssist > 0.0001) {
       const assist = this.colorAssist * easeInOutCubic(progress);
@@ -853,9 +1008,14 @@ export class MorphRenderer {
         col[i] = src[i] * invA + dst[i] * assist;
       }
       uploadColors = true;
-    } else if (this.colorsDirty) {
+    } else if (this.colorsDirty || (this.edgeInfluence > 0.001 && this.edgeBehavior === 'glow')) {
       this.colBuf.set(this.srcRgb);
       this.colorsDirty = false;
+      uploadColors = true;
+    }
+
+    if (this._applyEdgeInfluence(progress, false)) {
+      uploadColors = true;
     }
 
     if (this.gl) {
@@ -2020,6 +2180,7 @@ export class MorphRenderer {
       this.seeds[s] = (rng >>> 0) / 4294967296;
     }
 
+    this._computeSobelEdges(gridW, gridH, frame0Rgba, null, null, null);
     this._uploadInitialBuffers();
   }
 
@@ -2246,13 +2407,27 @@ export class MorphRenderer {
       }
     }
 
+    let uploadColors = this.colorsDirty;
+    if (this.edgeInfluence > 0.001 && this.edgeBehavior === 'glow') {
+      this.colBuf.set(this.srcRgb);
+      uploadColors = true;
+    } else if (this.colorsDirty) {
+      this.colBuf.set(this.srcRgb);
+      this.colorsDirty = false;
+      uploadColors = true;
+    }
+
+    if (this._applyEdgeInfluence(f, true)) {
+      uploadColors = true;
+    }
+
     if (this.gl) {
       const prevMode = this.mode;
       this.mode = style === 'voronoi' ? 'voronoi' : 'direct';
       const activeProg = (style === 'syrup' || style === 'liquid' || style === 'jelly' || style === 'drip' || style === 'swarm')
         ? 0.5
         : (f > 0.002 && f < 0.998 ? f : (this.shape === 'voronoi' || style === 'voronoi' ? 0.5 : 0));
-      this._drawWebGL(activeProg, false);
+      this._drawWebGL(activeProg, uploadColors);
       this.mode = prevMode;
     } else {
       this._drawCanvas2D(f);

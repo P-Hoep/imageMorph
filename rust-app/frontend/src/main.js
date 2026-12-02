@@ -85,6 +85,9 @@ const speedValue = document.getElementById('speedValue');
 const modeList = document.getElementById('modeList');
 const shapeSegmented = document.getElementById('shapeSegmented');
 const trailsToggle = document.getElementById('trailsToggle');
+const edgeInfluenceSlider = document.getElementById('edgeInfluenceSlider');
+const edgeInfluenceValue = document.getElementById('edgeInfluenceValue');
+const edgeBehaviorSegmented = document.getElementById('edgeBehaviorSegmented');
 const colorAssistSlider = document.getElementById('colorAssistSlider');
 const colorAssistValue = document.getElementById('colorAssistValue');
 
@@ -865,6 +868,25 @@ shapeSegmented.addEventListener('click', (e) => {
 trailsToggle.addEventListener('change', () => {
   renderer.trails = trailsToggle.checked;
   if (!renderer.trails) renderer.clearCanvas();
+});
+
+edgeInfluenceSlider.addEventListener('input', () => {
+  const val = parseInt(edgeInfluenceSlider.value, 10);
+  edgeInfluenceValue.textContent = `${val}%`;
+  renderer.edgeInfluence = val / 100;
+  renderer.colorsDirty = true;
+  if (state.hasData) renderer.renderFrame(state.progress, 1 / 60, false);
+});
+
+edgeBehaviorSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  renderer.edgeBehavior = btn.dataset.edge;
+  renderer.colorsDirty = true;
+  for (const el of edgeBehaviorSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  if (state.hasData) renderer.renderFrame(state.progress, 1 / 60, false);
 });
 
 colorAssistSlider.addEventListener('input', () => {

@@ -157,6 +157,9 @@ const vibePresets = document.getElementById('vibePresets');
 const interpStyleList = document.getElementById('interpStyleList');
 const shapeSegmented = document.getElementById('shapeSegmented');
 const trailsToggle = document.getElementById('trailsToggle');
+const edgeInfluenceSlider = document.getElementById('edgeInfluenceSlider');
+const edgeInfluenceValue = document.getElementById('edgeInfluenceValue');
+const edgeBehaviorSegmented = document.getElementById('edgeBehaviorSegmented');
 const pipToggle = document.getElementById('pipToggle');
 
 const btnExportPng = document.getElementById('btnExportPng');
@@ -1350,6 +1353,25 @@ shapeSegmented.addEventListener('click', (e) => {
 trailsToggle.addEventListener('change', () => {
   renderer.trails = trailsToggle.checked;
   if (!renderer.trails) renderer.clearCanvas();
+});
+
+edgeInfluenceSlider.addEventListener('input', () => {
+  const val = parseInt(edgeInfluenceSlider.value, 10);
+  edgeInfluenceValue.textContent = `${val}%`;
+  renderer.edgeInfluence = val / 100;
+  renderer.colorsDirty = true;
+  renderCurrentPlayhead();
+});
+
+edgeBehaviorSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  renderer.edgeBehavior = btn.dataset.edge;
+  renderer.colorsDirty = true;
+  for (const el of edgeBehaviorSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  renderCurrentPlayhead();
 });
 
 pipToggle.addEventListener('change', () => {
