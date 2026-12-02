@@ -1,6 +1,7 @@
 import { MorphRenderer } from './renderer.js';
 import { PRESETS, getPresetCanvas } from './presets.js';
 import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
+import { solveVideoWebGPU } from './webgpuSolver.js';
 
 const INTERP_STYLES = [
   {
@@ -56,6 +57,7 @@ const solveProgressFill = document.getElementById('solveProgressFill');
 const solvePct = document.getElementById('solvePct');
 const recordBadge = document.getElementById('recordBadge');
 
+const statEngine = document.getElementById('statEngine');
 const statPixels = document.getElementById('statPixels');
 const statFrames = document.getElementById('statFrames');
 const statTime = document.getElementById('statTime');
@@ -453,49 +455,76 @@ async function processVideo() {
   renderer.initVideoSource(state.size, state.frame0Rgba);
   drawOriginalPiP(0);
 
-  const worker = new Worker('./src/videoSolverWorker.js');
-  state.worker = worker;
-
   let errSum = 0;
   let errCount = 0;
+
+  const handleFrameSolved = (frameIndex, totalFrames, sourceToTarget, avgError) => {
+    if (currentJob !== state.jobId) return;
+    state.perms[frameIndex] = sourceToTarget;
+    if (frameIndex > 0) {
+      errSum += avgError;
+      errCount++;
+    }
+    renderer.renderVideoInterpolated(sourceToTarget, sourceToTarget, 0, state.interpStyle);
+    drawOriginalPiP(frameIndex);
+
+    const pct = Math.round(18 + ((frameIndex + 1) / totalFrames) * 82);
+    solveStage.textContent = `Solving frame ${frameIndex + 1} / ${totalFrames}…`;
+    solveProgressFill.style.width = `${pct}%`;
+    solvePct.textContent = `${pct}%`;
+  };
+
+  const handleSolveDone = (elapsedMs, engineLabel) => {
+    if (currentJob !== state.jobId) return;
+    state.isSolving = false;
+    solveOverlay.hidden = true;
+
+    statEngine.textContent = engineLabel === 'webgpu' ? '⚡ WebGPU' : 'CPU';
+    statEngine.classList.toggle('gpu', engineLabel === 'webgpu');
+    statPixels.textContent = `${(state.size * state.size).toLocaleString()} px`;
+    statFrames.textContent = `${state.totalFrames} frames @ ${state.fps} fps`;
+    statTime.textContent = `${(elapsedMs / 1000).toFixed(1)}s`;
+    statError.textContent = `ΔRGB ${errCount ? (errSum / errCount).toFixed(1) : '0.0'}`;
+
+    state.playhead = 0;
+    state.direction = 1;
+    setPlaying(true);
+    syncTimelineUI();
+  };
+
+  // Try WebGPU Compute first (falls back cleanly to CPU Web Worker)
+  try {
+    const gpuRes = await solveVideoWebGPU({
+      size: state.size,
+      framesRgba: frames,
+      paletteRgba,
+      includePaletteIntro: state.includePaletteIntro,
+      proximityWeight: state.proximityWeight,
+      quality: state.quality,
+      isCancelled: () => currentJob !== state.jobId,
+      onFrame: handleFrameSolved,
+    });
+    if (gpuRes) {
+      handleSolveDone(gpuRes.elapsedMs, 'webgpu');
+      return;
+    }
+    if (currentJob !== state.jobId) return;
+  } catch (err) {
+    console.warn('WebGPU video solve failed, falling back to CPU worker:', err);
+  }
+
+  // Fallback: CPU Web Worker
+  const worker = new Worker('./src/videoSolverWorker.js');
+  state.worker = worker;
 
   worker.onmessage = (ev) => {
     const msg = ev.data;
     if (msg.jobId !== currentJob) return;
 
     if (msg.type === 'frame') {
-      state.perms[msg.frameIndex] = msg.sourceToTarget;
-      if (msg.frameIndex > 0) {
-        errSum += msg.avgError;
-        errCount++;
-      }
-
-      // Live preview each solved frame as it completes!
-      renderer.renderVideoInterpolated(
-        msg.sourceToTarget,
-        msg.sourceToTarget,
-        0,
-        state.interpStyle
-      );
-      drawOriginalPiP(msg.frameIndex);
-
-      const pct = Math.round(18 + ((msg.frameIndex + 1) / msg.totalFrames) * 82);
-      solveStage.textContent = `Solving frame ${msg.frameIndex + 1} / ${msg.totalFrames}…`;
-      solveProgressFill.style.width = `${pct}%`;
-      solvePct.textContent = `${pct}%`;
+      handleFrameSolved(msg.frameIndex, msg.totalFrames, msg.sourceToTarget, msg.avgError);
     } else if (msg.type === 'done') {
-      state.isSolving = false;
-      solveOverlay.hidden = true;
-
-      statPixels.textContent = `${(state.size * state.size).toLocaleString()} px`;
-      statFrames.textContent = `${state.totalFrames} frames @ ${state.fps} fps`;
-      statTime.textContent = `${(msg.elapsedMs / 1000).toFixed(1)}s`;
-      statError.textContent = `ΔRGB ${errCount ? (errSum / errCount).toFixed(1) : '0.0'}`;
-
-      state.playhead = 0;
-      state.direction = 1;
-      setPlaying(true);
-      syncTimelineUI();
+      handleSolveDone(msg.elapsedMs, 'cpu');
     }
   };
 
@@ -505,7 +534,7 @@ async function processVideo() {
     solveOverlay.hidden = true;
   };
 
-  const transferables = frames.map((f) => f.buffer);
+  const transferables = frames.filter(Boolean).map((f) => f.buffer);
   if (paletteRgba) transferables.push(paletteRgba.buffer);
   worker.postMessage(
     {

@@ -2,6 +2,7 @@ import { PRESETS, getPresetCanvas } from './presets.js';
 import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
 import { MorphRenderer, ANIMATION_MODES } from './renderer.js';
 import { LiveDrawEngine } from './drawMode.js';
+import { getWebGPUEngine, solveImageWebGPU } from './webgpuSolver.js';
 import {
   saveUploadedImageToLibrary,
   getLibraryItems,
@@ -34,6 +35,7 @@ const solveProgressFill = document.getElementById('solveProgressFill');
 const solvePct = document.getElementById('solvePct');
 const recordBadge = document.getElementById('recordBadge');
 
+const statEngine = document.getElementById('statEngine');
 const statPixels = document.getElementById('statPixels');
 const statMoved = document.getElementById('statMoved');
 const statTime = document.getElementById('statTime');
@@ -497,8 +499,8 @@ btnDrawToMorph.addEventListener('click', async () => {
   triggerSolve();
 });
 
-// Worker Orchestration
-function triggerSolve() {
+// Worker / WebGPU Orchestration
+async function triggerSolve() {
   if (!state.sourceImage || !state.targetImage) return;
   if (state.activeTab === 'draw') {
     syncDrawTarget();
@@ -506,6 +508,7 @@ function triggerSolve() {
 
   if (state.worker) {
     state.worker.terminate();
+    state.worker = null;
   }
 
   state.jobId++;
@@ -521,10 +524,80 @@ function triggerSolve() {
   const srcRgba = sampleImageToGrid(state.sourceImage, size, state.cropMode);
   const dstRgba = sampleImageToGrid(state.targetImage, size, state.cropMode);
 
-  // Keep copies for the renderer after worker finishes
+  // Keep copies for the renderer after solver finishes
   const srcCopy = new Uint8ClampedArray(srcRgba);
   const dstCopy = new Uint8ClampedArray(dstRgba);
 
+  const finishSolve = (sourceToTarget, snapshots, avgColorError, movedCount, elapsedMs, engineLabel) => {
+    if (currentJob !== state.jobId) return;
+    state.isSolving = false;
+    state.hasData = true;
+    solveOverlay.hidden = true;
+
+    renderer.setData(size, srcCopy, dstCopy, sourceToTarget, snapshots);
+
+    statEngine.textContent = engineLabel === 'webgpu' ? '⚡ WebGPU' : 'CPU';
+    statEngine.classList.toggle('gpu', engineLabel === 'webgpu');
+    statPixels.textContent = `${(size * size).toLocaleString()} px`;
+    const movedPct = Math.round((movedCount / (size * size)) * 100);
+    statMoved.textContent = `Moved ${movedPct}%`;
+    statTime.textContent = `${elapsedMs} ms`;
+    statError.textContent = `ΔRGB ${avgColorError.toFixed(1)}`;
+
+    state.progress = 0;
+    state.direction = 1;
+    state.holdTimer = 0.55;
+    renderer.clearCanvas();
+    renderer.resetPhysics(0);
+    renderer.renderFrame(0, 1 / 60, false);
+    syncTimelineUI();
+    setPlaying(true);
+  };
+
+  // Try WebGPU Compute first for Genetic Swaps (falls back cleanly to CPU Web Worker)
+  if (state.algorithm === 'genetic') {
+    try {
+      const gpuResult = await solveImageWebGPU({
+        size,
+        srcRgba,
+        dstRgba,
+        proximityWeight: state.proximityWeight,
+        moveThreshold: state.moveThreshold,
+        quality: state.quality,
+        isCancelled: () => currentJob !== state.jobId,
+        onProgress: (p, stage) => {
+          if (currentJob !== state.jobId) return;
+          const pct = Math.round(p * 100);
+          solveStage.textContent = stage;
+          solveProgressFill.style.width = `${pct}%`;
+          solvePct.textContent = `${pct}%`;
+        },
+        onPreview: (s2t) => {
+          if (currentJob !== state.jobId) return;
+          if (state.activeTab === 'morph' && !state.isExportingGif) {
+            renderer.setData(size, srcCopy, dstCopy, s2t, []);
+            renderer.renderFrame(1.0, 1 / 60, false);
+          }
+        },
+      });
+      if (gpuResult) {
+        finishSolve(
+          gpuResult.sourceToTarget,
+          gpuResult.snapshots,
+          gpuResult.avgColorError,
+          gpuResult.movedCount,
+          gpuResult.elapsedMs,
+          'webgpu'
+        );
+        return;
+      }
+      if (currentJob !== state.jobId) return;
+    } catch (err) {
+      console.warn('WebGPU image solve failed, falling back to CPU worker:', err);
+    }
+  }
+
+  // Fallback: CPU Web Worker
   const worker = new Worker('./src/solverWorker.js');
   state.worker = worker;
 
@@ -538,33 +611,19 @@ function triggerSolve() {
       solveProgressFill.style.width = `${pct}%`;
       solvePct.textContent = `${pct}%`;
     } else if (msg.type === 'preview') {
-      // Live Background Solver Visualization (Obamify-style): show intermediate swap state live!
       if (state.activeTab === 'morph' && !state.isExportingGif) {
         renderer.setData(size, srcCopy, dstCopy, msg.sourceToTarget, []);
         renderer.renderFrame(1.0, 1 / 60, false);
       }
     } else if (msg.type === 'done') {
-      state.isSolving = false;
-      state.hasData = true;
-      solveOverlay.hidden = true;
-
-      renderer.setData(size, srcCopy, dstCopy, msg.sourceToTarget, msg.snapshots);
-
-      statPixels.textContent = `${(size * size).toLocaleString()} px`;
-      const movedPct = Math.round((msg.movedCount / (size * size)) * 100);
-      statMoved.textContent = `Moved ${movedPct}%`;
-      statTime.textContent = `${msg.elapsedMs} ms`;
-      statError.textContent = `ΔRGB ${msg.avgColorError.toFixed(1)}`;
-
-      // Reset to Source and play smoothly into Target
-      state.progress = 0;
-      state.direction = 1;
-      state.holdTimer = 0.55;
-      renderer.clearCanvas();
-      renderer.resetPhysics(0);
-      renderer.renderFrame(0, 1 / 60, false);
-      syncTimelineUI();
-      setPlaying(true);
+      finishSolve(
+        msg.sourceToTarget,
+        msg.snapshots,
+        msg.avgColorError,
+        msg.movedCount,
+        msg.elapsedMs,
+        'cpu'
+      );
     }
   };
 

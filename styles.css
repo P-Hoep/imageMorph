@@ -222,6 +222,15 @@ html, body {
   opacity: 0.45;
 }
 
+.engine-badge {
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.engine-badge.gpu {
+  color: #34d399;
+}
+
 /* Workspace 3-column grid */
 .workspace {
   display: grid;
