@@ -1260,22 +1260,81 @@ btnStartGifExport.addEventListener('click', async () => {
   );
 });
 
-// Record WebM Video
-btnRecordVideo.addEventListener('click', () => {
+// Export Pixel-Shifted Video as WebM (with original video audio track synced!)
+btnRecordVideo.addEventListener('click', async () => {
   if (state.totalFrames < 2 || state.isRecording || state.isSolving) return;
   if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
     alert('WebM recording is not supported in this browser.');
     return;
   }
 
-  const stream = canvas.captureStream(60);
-  const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) =>
-    MediaRecorder.isTypeSupported(m)
+  const videoStream = canvas.captureStream(60);
+  const tracks = [...videoStream.getVideoTracks()];
+
+  // Attach original audio track via Web Audio API when exporting an uploaded video
+  let audioCtx = null;
+  let audioEl = null;
+  const withAudio = state.sourceMode === 'file' && !!state.videoUrl;
+
+  if (withAudio) {
+    try {
+      audioEl = document.createElement('video');
+      audioEl.src = state.videoUrl;
+      audioEl.crossOrigin = 'anonymous';
+      audioEl.playsInline = true;
+      audioEl.muted = false;
+      audioEl.volume = 1.0;
+      audioEl.playbackRate = state.speed;
+
+      await new Promise((resolve, reject) => {
+        audioEl.addEventListener('loadeddata', resolve, { once: true });
+        audioEl.addEventListener('error', reject, { once: true });
+        audioEl.load();
+      });
+
+      audioEl.currentTime = Math.max(0, state.startSec);
+      await new Promise((resolve) => {
+        if (Math.abs(audioEl.currentTime - state.startSec) < 0.02) return resolve();
+        audioEl.addEventListener('seeked', resolve, { once: true });
+      });
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      const sourceNode = audioCtx.createMediaElementSource(audioEl);
+      const destNode = audioCtx.createMediaStreamDestination();
+      sourceNode.connect(destNode);
+      // Also route softly to speakers or keep silent during export (silent capture is cleaner)
+      tracks.push(...destNode.stream.getAudioTracks());
+    } catch (err) {
+      console.warn('Could not attach original audio track, exporting video only:', err);
+      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
+      audioEl = null;
+    }
+  }
+
+  const combinedStream = new MediaStream(tracks);
+  const mimeCandidates = audioEl
+    ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+
+  const recorder = new MediaRecorder(
+    combinedStream,
+    mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined
   );
-  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6000000 } : undefined);
   const chunks = [];
-  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
   recorder.onstop = () => {
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.src = '';
+    }
+    if (audioCtx) {
+      try { audioCtx.close(); } catch {}
+    }
     state.isRecording = false;
     recordBadge.hidden = true;
     btnRecordVideo.disabled = false;
@@ -1283,18 +1342,27 @@ btnRecordVideo.addEventListener('click', () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `video-pixelshift-${state.fps}fps.webm`;
+    a.download = `video-pixelshift-${state.fps}fps${audioEl ? '-audio' : ''}.webm`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   state.isRecording = true;
   recordBadge.hidden = false;
+  recordBadge.innerHTML = `<span class="rec-dot"></span> Exporting WebM${audioEl ? ' + Audio' : ''}…`;
   btnRecordVideo.disabled = true;
   state.playhead = 0;
   state.direction = 1;
   setPlaying(true);
+
   recorder.start();
+  if (audioEl) {
+    try {
+      await audioEl.play();
+    } catch (err) {
+      console.warn('Audio playback failed during export:', err);
+    }
+  }
 
   const watcher = setInterval(() => {
     if (!state.isRecording) {
@@ -1303,7 +1371,9 @@ btnRecordVideo.addEventListener('click', () => {
     }
     if (state.playhead >= state.totalFrames - 1.02) {
       clearInterval(watcher);
-      setTimeout(() => recorder.stop(), 120);
+      setTimeout(() => {
+        if (recorder.state !== 'inactive') recorder.stop();
+      }, 120);
     }
   }, 50);
 });
