@@ -267,24 +267,32 @@
         <section class="panel-section">
           <div class="section-header">
             <h2>Quick Vibe Presets</h2>
-            <span class="tiny-note">1-click</span>
+            <span class="tiny-note">16 presets</span>
           </div>
           <div class="subtle-presets" id="vibePresets">
-            <button class="chip-btn" data-style="liquid" data-shape="circle" data-trails="1">Liquid Chrome</button>
-            <button class="chip-btn" data-style="voronoi" data-shape="voronoi" data-trails="0">Stained Glass</button>
-            <button class="chip-btn" data-style="drip" data-shape="voronoi" data-trails="0">Melting Oil</button>
-            <button class="chip-btn" data-style="syrup" data-shape="rounded" data-trails="1">Dreamy Syrup</button>
-            <button class="chip-btn" data-style="glitch" data-shape="square" data-trails="1">VHS Datamosh</button>
-            <button class="chip-btn" data-style="swarm" data-shape="circle" data-trails="0">Living Sand</button>
-            <button class="chip-btn" data-style="jelly" data-shape="rounded" data-trails="0">Jelly Pop</button>
-            <button class="chip-btn active" data-style="smooth" data-shape="square" data-trails="0">Crisp Native</button>
+            <button class="chip-btn" data-style="edge_cling" data-shape="circle" data-trails="1" data-edge="80" data-edge-mode="cling">Edge Magnet</button>
+            <button class="chip-btn" data-style="edge_orbit" data-shape="circle" data-trails="1" data-edge="85" data-edge-mode="glow">Neon Outline</button>
+            <button class="chip-btn" data-style="edge_shatter" data-shape="rounded" data-trails="0" data-edge="75" data-edge-mode="stagger">Edge Shatter</button>
+            <button class="chip-btn" data-style="magnetic" data-shape="circle" data-trails="1" data-edge="45" data-edge-mode="contour">Magnetic Ink</button>
+            <button class="chip-btn" data-style="embers" data-shape="circle" data-trails="1" data-edge="35" data-edge-mode="glow">Fire Embers</button>
+            <button class="chip-btn" data-style="flocking" data-shape="circle" data-trails="1" data-edge="30" data-edge-mode="contour">Starling Flock</button>
+            <button class="chip-btn" data-style="blackhole" data-shape="circle" data-trails="1" data-edge="0" data-edge-mode="contour">Gravity Swirl</button>
+            <button class="chip-btn" data-style="pixel_rain" data-shape="square" data-trails="1" data-edge="50" data-edge-mode="glow">Cyber Rain</button>
+            <button class="chip-btn" data-style="liquid" data-shape="circle" data-trails="1" data-edge="0" data-edge-mode="contour">Liquid Chrome</button>
+            <button class="chip-btn" data-style="voronoi" data-shape="voronoi" data-trails="0" data-edge="0" data-edge-mode="contour">Stained Glass</button>
+            <button class="chip-btn" data-style="drip" data-shape="voronoi" data-trails="0" data-edge="25" data-edge-mode="cling">Melting Oil</button>
+            <button class="chip-btn" data-style="syrup" data-shape="rounded" data-trails="1" data-edge="0" data-edge-mode="contour">Dreamy Syrup</button>
+            <button class="chip-btn" data-style="glitch" data-shape="square" data-trails="1" data-edge="40" data-edge-mode="glow">VHS Datamosh</button>
+            <button class="chip-btn" data-style="swarm" data-shape="circle" data-trails="0" data-edge="35" data-edge-mode="cling">Living Sand</button>
+            <button class="chip-btn" data-style="jelly" data-shape="rounded" data-trails="0" data-edge="0" data-edge-mode="contour">Jelly Pop</button>
+            <button class="chip-btn active" data-style="smooth" data-shape="square" data-trails="0" data-edge="0" data-edge-mode="contour">Crisp Native</button>
           </div>
         </section>
 
         <section class="panel-section">
           <div class="section-header">
             <h2>Frame Interpolation Style</h2>
-            <span class="tiny-note">14 styles</span>
+            <span class="tiny-note">22 styles</span>
           </div>
           <div class="mode-list" id="interpStyleList"></div>
         </section>
@@ -318,13 +326,14 @@
               <span class="value-badge" id="edgeInfluenceValue">0%</span>
             </div>
             <input type="range" id="edgeInfluenceSlider" min="0" max="100" value="0" />
-            <div class="segmented" id="edgeBehaviorSegmented">
-              <button class="seg-btn active" data-edge="contour">Contour Flow</button>
-              <button class="seg-btn" data-edge="stagger">Edges First</button>
-              <button class="seg-btn" data-edge="glow">Edge Glow</button>
+            <div class="segmented segmented-4" id="edgeBehaviorSegmented">
+              <button class="seg-btn" data-edge="cling">Edge Cling</button>
+              <button class="seg-btn active" data-edge="contour">Contour</button>
+              <button class="seg-btn" data-edge="stagger">Edges 1st</button>
+              <button class="seg-btn" data-edge="glow">Glow</button>
             </div>
             <div class="field-help">
-              Uses 3×3 Sobel edge detection to steer, stagger, or illuminate contour particles
+              Uses live per-frame 3×3 Sobel edges to magnetically cling, steer, stagger, or illuminate particles
             </div>
           </div>
 

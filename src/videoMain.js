@@ -11,6 +11,54 @@ const INTERP_STYLES = [
     description: 'Silky cubic-eased pixel shifts between consecutive keyframes.',
   },
   {
+    id: 'edge_cling',
+    name: 'Edge Cling Magnet',
+    badge: 'Edge',
+    description: 'Particles magnetically snap and cling onto live moving Sobel edges, hugging silhouettes tightly.',
+  },
+  {
+    id: 'edge_orbit',
+    name: 'Contour Orbit',
+    badge: 'Edge',
+    description: 'Particles surf and swirl along live Sobel contour tangents, tracing kinetic outlines around motion.',
+  },
+  {
+    id: 'edge_shatter',
+    name: 'Edge Shatter & Reform',
+    badge: 'Edge',
+    description: 'Moving edges burst outward along Sobel normals like crystalline sparks before snapping back.',
+  },
+  {
+    id: 'flocking',
+    name: 'Boids Murmuration',
+    badge: 'Swarm',
+    description: 'Spatial velocity-alignment + cohesion makes nearby particles swoop together like a flock of starlings.',
+  },
+  {
+    id: 'magnetic',
+    name: 'Magnetic Filings',
+    badge: 'Field',
+    description: 'Dipole magnetic field lines steer moving pixels along curving iron-filing arcs between frames.',
+  },
+  {
+    id: 'embers',
+    name: 'Rising Fire Embers',
+    badge: 'Thermal',
+    description: 'Moving pixels ignite into buoyant embers that lift upward with turbulent thermal flicker.',
+  },
+  {
+    id: 'blackhole',
+    name: 'Gravity Well Orbit',
+    badge: 'Cosmic',
+    description: 'Displaced pixels spiral around a drifting gravitational attractor before slingshotting home.',
+  },
+  {
+    id: 'pixel_rain',
+    name: 'Matrix Rain Cascade',
+    badge: 'Cyber',
+    description: 'Column-staggered digital cascades drop moving pixels like glowing rain streams.',
+  },
+  {
     id: 'liquid',
     name: 'Liquid Mercury',
     badge: 'Liquidy',
@@ -1294,19 +1342,27 @@ speedSlider.addEventListener('input', () => {
   speedValue.textContent = `${state.speed.toFixed(1)}×`;
 });
 
-// Quick 1-click Vibe Presets (Style + Pixel Shape + Trails)
+// Quick 1-click Vibe Presets (Style + Pixel Shape + Trails + Sobel Edge)
 vibePresets.addEventListener('click', (e) => {
   const btn = e.target.closest('.chip-btn');
   if (!btn) return;
   const style = btn.dataset.style;
   const shape = btn.dataset.shape;
   const trails = btn.dataset.trails === '1';
+  const edgePct = btn.dataset.edge !== undefined ? parseInt(btn.dataset.edge, 10) : 0;
+  const edgeMode = btn.dataset.edgeMode || 'contour';
 
   state.interpStyle = style;
   renderer.shape = shape;
   renderer.trails = trails;
   trailsToggle.checked = trails;
   if (!trails) renderer.clearCanvas();
+
+  renderer.edgeInfluence = edgePct / 100;
+  renderer.edgeBehavior = edgeMode;
+  renderer.colorsDirty = true;
+  edgeInfluenceSlider.value = String(edgePct);
+  edgeInfluenceValue.textContent = `${edgePct}%`;
 
   for (const el of vibePresets.querySelectorAll('.chip-btn')) {
     el.classList.toggle('active', el === btn);
@@ -1316,6 +1372,9 @@ vibePresets.addEventListener('click', (e) => {
   }
   for (const el of shapeSegmented.querySelectorAll('.seg-btn')) {
     el.classList.toggle('active', el.dataset.shape === shape);
+  }
+  for (const el of edgeBehaviorSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el.dataset.edge === edgeMode);
   }
   renderCurrentPlayhead();
 });

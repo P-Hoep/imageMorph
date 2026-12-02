@@ -397,10 +397,25 @@ export class MorphRenderer {
 
     // Optional Sobel Edge Detection particle influence
     this.edgeInfluence = 0;       // 0..1 (0 = off)
-    this.edgeBehavior = 'contour'; // 'contour' | 'stagger' | 'glow'
+    this.edgeBehavior = 'contour'; // 'contour' | 'cling' | 'stagger' | 'glow'
     this.edgeMag = null;          // Float32Array (count) in 0..1
     this.edgeTx = null;           // Float32Array (count) contour tangent X
     this.edgeTy = null;           // Float32Array (count) contour tangent Y
+
+    // Live per-frame video Sobel edge & attraction field (reused typed arrays)
+    this.srcLum = null;
+    this._lastLiveEdgePerm = null;
+    this.liveLum = null;
+    this.liveEdgeMag = null;
+    this.liveEdgeNx = null;
+    this.liveEdgeNy = null;
+    this.liveEdgeTx = null;
+    this.liveEdgeTy = null;
+    this.liveBlurTmp = null;
+    this.liveAttractX = null;
+    this.liveAttractY = null;
+    this.physGridSumVx = null;
+    this.physGridSumVy = null;
 
     this.gl = canvas.getContext('webgl2', {
       antialias: false,
@@ -829,31 +844,170 @@ export class MorphRenderer {
   }
 
   /**
+   * Computes a fast live 3×3 Sobel edge + smoothed edge-attraction field for the
+   * current video keyframe `permB`, cached per keyframe transition.
+   */
+  _ensureLiveVideoEdges(permB) {
+    if (!permB || !this.srcLum || !this.liveLum) return;
+    if (this._lastLiveEdgePerm === permB) return;
+    this._lastLiveEdgePerm = permB;
+
+    const w = this.gridW || this.size;
+    const h = this.gridH || this.size;
+    const count = w * h;
+    const lum = this.liveLum;
+    const srcLum = this.srcLum;
+
+    for (let s = 0; s < count; s++) {
+      lum[permB[s]] = srcLum[s];
+    }
+
+    const eMag = this.liveEdgeMag;
+    const eNx = this.liveEdgeNx;
+    const eNy = this.liveEdgeNy;
+    const eTx = this.liveEdgeTx;
+    const eTy = this.liveEdgeTy;
+
+    for (let y = 0; y < h; y++) {
+      const ym = (y > 0 ? y - 1 : 0) * w;
+      const y0 = y * w;
+      const yp = (y < h - 1 ? y + 1 : h - 1) * w;
+      for (let x = 0; x < w; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < w - 1 ? x + 1 : w - 1;
+        const idx = y0 + x;
+
+        const gx =
+          -lum[ym + xm] + lum[ym + xp]
+          - 2 * lum[y0 + xm] + 2 * lum[y0 + xp]
+          - lum[yp + xm] + lum[yp + xp];
+        const gy =
+          -lum[ym + xm] - 2 * lum[ym + x] - lum[ym + xp]
+          + lum[yp + xm] + 2 * lum[yp + x] + lum[yp + xp];
+
+        const mag = Math.hypot(gx, gy);
+        eMag[idx] = Math.min(1.0, mag * 1.55);
+        if (mag > 0.001) {
+          const invM = 1 / mag;
+          eNx[idx] = gx * invM;
+          eNy[idx] = gy * invM;
+          eTx[idx] = -gy * invM;
+          eTy[idx] = gx * invM;
+        } else {
+          eNx[idx] = 0;
+          eNy[idx] = 0;
+          eTx[idx] = 0;
+          eTy[idx] = 0;
+        }
+      }
+    }
+
+    // Separable 5-tap blur of edge magnitude to build a smooth edge-attraction potential
+    const tmp = this.liveBlurTmp;
+    for (let y = 0; y < h; y++) {
+      const y0 = y * w;
+      for (let x = 0; x < w; x++) {
+        const x1 = x > 1 ? x - 2 : 0;
+        const x2 = x > 0 ? x - 1 : 0;
+        const x4 = x < w - 1 ? x + 1 : w - 1;
+        const x5 = x < w - 2 ? x + 2 : w - 1;
+        tmp[y0 + x] = (eMag[y0 + x1] + 2 * eMag[y0 + x2] + 3 * eMag[y0 + x] + 2 * eMag[y0 + x4] + eMag[y0 + x5]) / 9;
+      }
+    }
+
+    // Uphill gradient of blurred edge field -> pulls nearby particles directly onto edges!
+    const ax = this.liveAttractX;
+    const ay = this.liveAttractY;
+    for (let y = 0; y < h; y++) {
+      const ym2 = (y > 1 ? y - 2 : 0) * w;
+      const ym1 = (y > 0 ? y - 1 : 0) * w;
+      const y0 = y * w;
+      const yp1 = (y < h - 1 ? y + 1 : h - 1) * w;
+      const yp2 = (y < h - 2 ? y + 2 : h - 1) * w;
+      for (let x = 0; x < w; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < w - 1 ? x + 1 : w - 1;
+        const idx = y0 + x;
+        const left = (tmp[ym1 + xm] + 2 * tmp[y0 + xm] + tmp[yp1 + xm]) * 0.25;
+        const right = (tmp[ym1 + xp] + 2 * tmp[y0 + xp] + tmp[yp1 + xp]) * 0.25;
+        const up = (tmp[ym2 + x] + 2 * tmp[ym1 + x] + tmp[y0 + x]) * 0.25;
+        const down = (tmp[y0 + x] + 2 * tmp[yp1 + x] + tmp[yp2 + x]) * 0.25;
+        ax[idx] = right - left;
+        ay[idx] = down - up;
+      }
+    }
+  }
+
+  /**
    * Modulates current frame positions/scales/colors using the Sobel edge field.
    */
   _applyEdgeInfluence(progress, isVideo = false) {
-    if (this.edgeInfluence <= 0.001 || !this.edgeMag) return false;
+    if (this.edgeInfluence <= 0.001) return false;
+    const useLive = isVideo && this.liveEdgeMag && this.liveAttractX;
+    if (!useLive && !this.edgeMag) return false;
+
     const strength = this.edgeInfluence;
     const env = Math.sin(Math.PI * clamp01(progress));
     if (env <= 0.001 && !isVideo) return false;
-    const activeEnv = isVideo ? Math.max(0.45, env) : env;
+    const activeEnv = isVideo ? Math.max(0.55, env) : env;
 
     const start = isVideo ? 0 : this.stationaryCount;
     const pos = this.posBuf;
     const scl = this.scaleBuf;
-    const mag = this.edgeMag;
-    const etx = this.edgeTx;
-    const ety = this.edgeTy;
+    const w = this.gridW || this.size;
+    const h = this.gridH || this.size;
+    const wm1 = w - 1;
+    const hm1 = h - 1;
 
-    if (this.edgeBehavior === 'contour') {
+    const mag = useLive ? this.liveEdgeMag : this.edgeMag;
+    const etx = useLive ? this.liveEdgeTx : this.edgeTx;
+    const ety = useLive ? this.liveEdgeTy : this.edgeTy;
+
+    if (this.edgeBehavior === 'cling') {
+      // Magnetically pull nearby particles onto live Sobel edge ridges so they hug silhouettes
+      const pullAmp = (useLive ? 0.095 : 0.045) * strength * activeEnv;
+      const attX = this.liveAttractX;
+      const attY = this.liveAttractY;
+      for (let i = start; i < this.count; i++) {
+        const i2 = i << 1;
+        if (useLive) {
+          let gx = (pos[i2] * w) | 0;
+          let gy = (pos[i2 + 1] * h) | 0;
+          if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+          if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+          const slot = gy * w + gx;
+          const m = mag[slot];
+          pos[i2] = clamp01(pos[i2] + attX[slot] * pullAmp);
+          pos[i2 + 1] = clamp01(pos[i2 + 1] + attY[slot] * pullAmp);
+          scl[i] += m * 0.34 * strength * activeEnv;
+        } else {
+          const m = mag[i];
+          if (m > 0.1) {
+            // Static image: thicken edges and pull slightly inward along normal
+            pos[i2] = clamp01(pos[i2] + ety[i] * m * pullAmp * 0.45);
+            pos[i2 + 1] = clamp01(pos[i2 + 1] - etx[i] * m * pullAmp * 0.45);
+            scl[i] += m * 0.34 * strength * activeEnv;
+          }
+        }
+      }
+      return false;
+    } else if (this.edgeBehavior === 'contour') {
       // Flow particles smoothly along Sobel contour tangents
       const amp = 0.048 * strength * activeEnv;
       for (let i = start; i < this.count; i++) {
-        const m = mag[i];
-        if (m < 0.08) continue;
         const i2 = i << 1;
-        pos[i2] = clamp01(pos[i2] + etx[i] * m * amp);
-        pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[i] * m * amp);
+        let idx = i;
+        if (useLive) {
+          let gx = (pos[i2] * w) | 0;
+          let gy = (pos[i2 + 1] * h) | 0;
+          if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+          if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+          idx = gy * w + gx;
+        }
+        const m = mag[idx];
+        if (m < 0.08) continue;
+        pos[i2] = clamp01(pos[i2] + etx[idx] * m * amp);
+        pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[idx] * m * amp);
         scl[i] += m * 0.22 * strength * activeEnv;
       }
       return false;
@@ -877,10 +1031,18 @@ export class MorphRenderer {
         // Video stagger: high-edge pixels pop sharply while smooth areas softly drift along contours
         const amp = 0.03 * strength * activeEnv;
         for (let i = 0; i < this.count; i++) {
-          const m = mag[i];
           const i2 = i << 1;
-          pos[i2] = clamp01(pos[i2] + etx[i] * (1.0 - m) * amp);
-          pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[i] * (1.0 - m) * amp);
+          let idx = i;
+          if (useLive) {
+            let gx = (pos[i2] * w) | 0;
+            let gy = (pos[i2 + 1] * h) | 0;
+            if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+            if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+            idx = gy * w + gx;
+          }
+          const m = mag[idx];
+          pos[i2] = clamp01(pos[i2] + etx[idx] * (1.0 - m) * amp);
+          pos[i2 + 1] = clamp01(pos[i2 + 1] + ety[idx] * (1.0 - m) * amp);
           scl[i] += m * 0.35 * strength * activeEnv;
         }
       }
@@ -888,9 +1050,18 @@ export class MorphRenderer {
     } else if (this.edgeBehavior === 'glow') {
       // Swell & subtly illuminate Sobel edge particles mid-morph while interior recedes
       const col = this.colBuf;
-      const boost = 0.42 * strength * activeEnv;
+      const boost = 0.48 * strength * activeEnv;
       for (let i = 0; i < this.count; i++) {
-        const m = mag[i];
+        let idx = i;
+        if (useLive) {
+          const i2 = i << 1;
+          let gx = (pos[i2] * w) | 0;
+          let gy = (pos[i2 + 1] * h) | 0;
+          if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+          if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+          idx = gy * w + gx;
+        }
+        const m = mag[idx];
         scl[i] += m * 0.42 * strength * activeEnv;
         if (m > 0.14) {
           const c3 = i * 3;
@@ -2149,12 +2320,27 @@ export class MorphRenderer {
     this.vidVy = new Float32Array(count);
     this.vidTime = 0;
 
-    // Spatial repulsion grid for video bio-swarm
+    // Spatial repulsion & flocking grid for video bio-swarm / murmuration
     this.physGridSize = 40;
     const gTotal = this.physGridSize * this.physGridSize;
     this.physGridCount = new Int32Array(gTotal);
     this.physGridSumX = new Float32Array(gTotal);
     this.physGridSumY = new Float32Array(gTotal);
+    this.physGridSumVx = new Float32Array(gTotal);
+    this.physGridSumVy = new Float32Array(gTotal);
+
+    // Live per-frame Sobel edge & attraction buffers
+    this.srcLum = new Float32Array(count);
+    this._lastLiveEdgePerm = null;
+    this.liveLum = new Float32Array(count);
+    this.liveEdgeMag = new Float32Array(count);
+    this.liveEdgeNx = new Float32Array(count);
+    this.liveEdgeNy = new Float32Array(count);
+    this.liveEdgeTx = new Float32Array(count);
+    this.liveEdgeTy = new Float32Array(count);
+    this.liveBlurTmp = new Float32Array(count);
+    this.liveAttractX = new Float32Array(count);
+    this.liveAttractY = new Float32Array(count);
 
     const invW = 1 / gridW;
     const invH = 1 / gridH;
@@ -2173,9 +2359,13 @@ export class MorphRenderer {
 
       const so = s << 2;
       const c3 = s * 3;
-      this.srcRgb[c3] = frame0Rgba[so] / 255;
-      this.srcRgb[c3 + 1] = frame0Rgba[so + 1] / 255;
-      this.srcRgb[c3 + 2] = frame0Rgba[so + 2] / 255;
+      const r = frame0Rgba[so] / 255;
+      const g = frame0Rgba[so + 1] / 255;
+      const b = frame0Rgba[so + 2] / 255;
+      this.srcRgb[c3] = r;
+      this.srcRgb[c3 + 1] = g;
+      this.srcRgb[c3 + 2] = b;
+      this.srcLum[s] = 0.299 * r + 0.587 * g + 0.114 * b;
 
       rng ^= rng << 13;
       rng ^= rng >>> 17;
@@ -2214,15 +2404,31 @@ export class MorphRenderer {
     const u = style === 'linear' ? f : easeInOutCubic(f);
     const env = Math.sin(Math.PI * f);
 
-    // Stateful Swarm repulsion grid pre-pass
-    if (style === 'swarm') {
+    const needsLiveEdges =
+      this.edgeInfluence > 0.001
+      || style === 'edge_cling'
+      || style === 'edge_orbit'
+      || style === 'edge_shatter';
+    if (needsLiveEdges) {
+      this._ensureLiveVideoEdges(permB);
+    }
+
+    // Stateful Swarm / Flocking spatial-grid styles
+    if (style === 'swarm' || style === 'flocking') {
+      const isFlock = style === 'flocking';
       const G = this.physGridSize;
       const gCount = this.physGridCount;
       const gSumX = this.physGridSumX;
       const gSumY = this.physGridSumY;
+      const gSumVx = this.physGridSumVx;
+      const gSumVy = this.physGridSumVy;
       gCount.fill(0);
       gSumX.fill(0);
       gSumY.fill(0);
+      if (isFlock) {
+        gSumVx.fill(0);
+        gSumVy.fill(0);
+      }
       for (let s = 0; s < this.count; s++) {
         let gx = (vx[s] * G) | 0;
         let gy = (vy[s] * G) | 0;
@@ -2232,17 +2438,21 @@ export class MorphRenderer {
         gCount[cell]++;
         gSumX[cell] += vx[s];
         gSumY[cell] += vy[s];
+        if (isFlock) {
+          gSumVx[cell] += vvx[s];
+          gSumVy[cell] += vvy[s];
+        }
       }
 
       const avgPerCell = this.count / (G * G);
-      const damp = Math.pow(0.04, dt);
+      const damp = isFlock ? Math.pow(0.08, dt) : Math.pow(0.04, dt);
       for (let s = 0; s < this.count; s++) {
         const a = permA[s], b = permB[s];
         const goalX = ((a % gridW) + 0.5) * invW + (((b % gridW) - (a % gridW)) * invW) * u;
         const goalY = (((a / gridW) | 0) + 0.5) * invH + ((((b / gridW) | 0) - ((a / gridW) | 0)) * invH) * u;
 
-        let ax = (goalX - vx[s]) * 28.0;
-        let ay = (goalY - vy[s]) * 28.0;
+        let ax = (goalX - vx[s]) * (isFlock ? 24.0 : 28.0);
+        let ay = (goalY - vy[s]) * (isFlock ? 24.0 : 28.0);
 
         let gx = (vx[s] * G) | 0;
         let gy = (vy[s] * G) | 0;
@@ -2250,7 +2460,23 @@ export class MorphRenderer {
         if (gy < 0) gy = 0; else if (gy >= G) gy = G - 1;
         const cell = gy * G + gx;
         const c = gCount[cell];
-        if (c > avgPerCell * 1.05) {
+        if (isFlock && c > 1) {
+          // Boids alignment + gentle cohesion + core separation
+          const invC = 1 / c;
+          const avgVx = gSumVx[cell] * invC;
+          const avgVy = gSumVy[cell] * invC;
+          const avgX = gSumX[cell] * invC;
+          const avgY = gSumY[cell] * invC;
+          ax += (avgVx - vvx[s]) * 5.2 + (avgX - vx[s]) * 4.0;
+          ay += (avgVy - vvy[s]) * 5.2 + (avgY - vy[s]) * 4.0;
+          if (c > avgPerCell * 1.35) {
+            const dx = vx[s] - avgX;
+            const dy = vy[s] - avgY;
+            const d = Math.hypot(dx, dy) + 0.004;
+            ax += (dx / d) * 0.45;
+            ay += (dy / d) * 0.45;
+          }
+        } else if (!isFlock && c > avgPerCell * 1.05) {
           const dx = vx[s] - gSumX[cell] / c;
           const dy = vy[s] - gSumY[cell] / c;
           const d = Math.hypot(dx, dy) + 0.004;
@@ -2267,15 +2493,40 @@ export class MorphRenderer {
         const i2 = s << 1;
         pos[i2] = vx[s];
         pos[i2 + 1] = vy[s];
-        scl[s] = 1.0 + Math.min(0.3, Math.hypot(vvx[s], vvy[s]) * 0.5);
+        scl[s] = 1.0 + Math.min(0.32, Math.hypot(vvx[s], vvy[s]) * 0.5);
       }
-    } else if (style === 'syrup' || style === 'liquid' || style === 'jelly' || style === 'drip') {
+    } else if (
+      style === 'syrup'
+      || style === 'liquid'
+      || style === 'jelly'
+      || style === 'drip'
+      || style === 'edge_cling'
+      || style === 'edge_orbit'
+      || style === 'embers'
+    ) {
       const isSyrup = style === 'syrup';
       const isLiquid = style === 'liquid';
       const isJelly = style === 'jelly';
       const isDrip = style === 'drip';
+      const isEdgeCling = style === 'edge_cling';
+      const isEdgeOrbit = style === 'edge_orbit';
+      const isEmbers = style === 'embers';
 
-      const damp = isJelly ? Math.pow(0.18, dt) : isLiquid ? Math.pow(0.05, dt) : Math.pow(0.02, dt);
+      const damp = isJelly
+        ? Math.pow(0.18, dt)
+        : (isLiquid || isEdgeOrbit || isEmbers)
+          ? Math.pow(0.06, dt)
+          : isEdgeCling
+            ? Math.pow(0.04, dt)
+            : Math.pow(0.02, dt);
+
+      const wm1 = gridW - 1;
+      const hm1 = gridH - 1;
+      const eMag = this.liveEdgeMag;
+      const eTx = this.liveEdgeTx;
+      const eTy = this.liveEdgeTy;
+      const attX = this.liveAttractX;
+      const attY = this.liveAttractY;
 
       for (let s = 0; s < this.count; s++) {
         const a = permA[s], b = permB[s];
@@ -2325,6 +2576,55 @@ export class MorphRenderer {
           vx[s] = clamp01(vx[s] + dx * follow);
           vy[s] = clamp01(vy[s] + dy * follow + gravityPull * dt * 0.45);
           scl[s] = 1.0 + Math.min(0.35, dist * 1.5);
+        } else if (isEdgeCling) {
+          // Edge Cling Magnet: particles magnetically snap & cling onto live Sobel edge ridges
+          let gx = (vx[s] * gridW) | 0;
+          let gy = (vy[s] * gridH) | 0;
+          if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+          if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+          const slot = gy * gridW + gx;
+          const m = eMag ? eMag[slot] : 0;
+          // High-edge pixels snap rapidly; interior pixels flow with gentle inertia and get pulled toward nearby edges
+          const kGoal = 14.0 + m * 24.0;
+          const fx = (goalX - vx[s]) * kGoal + (attX ? attX[slot] * 3.8 : 0);
+          const fy = (goalY - vy[s]) * kGoal + (attY ? attY[slot] * 3.8 : 0);
+          vvx[s] = (vvx[s] + fx * dt) * damp;
+          vvy[s] = (vvy[s] + fy * dt) * damp;
+          vx[s] = clamp01(vx[s] + vvx[s] * dt);
+          vy[s] = clamp01(vy[s] + vvy[s] * dt);
+          scl[s] = 0.92 + m * 0.52 + Math.min(0.2, Math.hypot(vvx[s], vvy[s]) * 0.35);
+        } else if (isEdgeOrbit) {
+          // Contour Orbit: particles surf & swirl along live Sobel contour tangents around silhouettes
+          let gx = (vx[s] * gridW) | 0;
+          let gy = (vy[s] * gridH) | 0;
+          if (gx < 0) gx = 0; else if (gx > wm1) gx = wm1;
+          if (gy < 0) gy = 0; else if (gy > hm1) gy = hm1;
+          const slot = gy * gridW + gx;
+          const m = eMag ? eMag[slot] : 0;
+          const dir = seeds[s] < 0.5 ? 1 : -1;
+          const surf = (0.45 + m * 2.4) * dir;
+          const fx = (goalX - vx[s]) * 18.0 + (eTx ? eTx[slot] * surf : 0) + (attX ? attX[slot] * 1.9 : 0);
+          const fy = (goalY - vy[s]) * 18.0 + (eTy ? eTy[slot] * surf : 0) + (attY ? attY[slot] * 1.9 : 0);
+          vvx[s] = (vvx[s] + fx * dt) * damp;
+          vvy[s] = (vvy[s] + fy * dt) * damp;
+          vx[s] = clamp01(vx[s] + vvx[s] * dt);
+          vy[s] = clamp01(vy[s] + vvy[s] * dt);
+          scl[s] = 0.95 + m * 0.48 + Math.min(0.25, Math.hypot(vvx[s], vvy[s]) * 0.35);
+        } else if (isEmbers) {
+          // Rising Fire Embers: displaced pixels lift upward with turbulent thermal flicker
+          const dx = goalX - vx[s];
+          const dy = goalY - vy[s];
+          const dist = Math.hypot(dx, dy);
+          const heat = Math.min(1.0, dist * 7.0);
+          const flickerX = Math.sin(tClock * 9.0 + seeds[s] * 40.0 + vy[s] * 14.0) * 0.65 * heat;
+          const liftY = -(0.55 + seeds[s] * 0.95) * heat;
+          const fx = dx * 20.0 + flickerX;
+          const fy = dy * 20.0 + liftY;
+          vvx[s] = (vvx[s] + fx * dt) * damp;
+          vvy[s] = (vvy[s] + fy * dt) * damp;
+          vx[s] = clamp01(vx[s] + vvx[s] * dt);
+          vy[s] = clamp01(vy[s] + vvy[s] * dt);
+          scl[s] = 1.0 + heat * (0.28 + 0.16 * Math.sin(tClock * 16.0 + seeds[s] * 20.0));
         }
 
         const i2 = s << 1;
@@ -2333,6 +2633,16 @@ export class MorphRenderer {
       }
     } else {
       // Stateless analytical styles (also sync vidX/vidY for seamless live style switching)
+      const eMag = this.liveEdgeMag;
+      const eNx = this.liveEdgeNx;
+      const eNy = this.liveEdgeNy;
+      const pole1X = 0.3 + 0.12 * Math.sin(tClock * 0.9);
+      const pole1Y = 0.5 + 0.16 * Math.cos(tClock * 0.7);
+      const pole2X = 0.7 - 0.12 * Math.sin(tClock * 0.9);
+      const pole2Y = 0.5 - 0.16 * Math.cos(tClock * 0.7);
+      const bhX = 0.5 + 0.14 * Math.cos(tClock * 0.8);
+      const bhY = 0.5 + 0.14 * Math.sin(tClock * 0.65);
+
       for (let s = 0; s < this.count; s++) {
         const a = permA[s];
         const b = permB[s];
@@ -2366,6 +2676,51 @@ export class MorphRenderer {
           const amp = Math.min(0.035, travel * 0.32) * env;
           x = clamp01(x + Math.cos(angle) * amp);
           y = clamp01(y + Math.sin(angle) * amp);
+        } else if (style === 'edge_shatter') {
+          // Moving edges burst outward along Sobel normals like crystalline sparks then snap home
+          const m = eMag ? eMag[b] : 0;
+          const burst = (0.015 + m * 0.085) * env * (0.6 + 0.8 * seeds[s]);
+          const nx = eNx ? eNx[b] : 0;
+          const ny = eNy ? eNy[b] : 0;
+          x = clamp01(x + nx * burst);
+          y = clamp01(y + ny * burst);
+          sc = 1.0 + m * 0.45 * env;
+        } else if (style === 'magnetic') {
+          // Dipole magnetic field lines steer moving pixels along smooth iron-filing arcs
+          const r1x = x - pole1X, r1y = y - pole1Y;
+          const r2x = x - pole2X, r2y = y - pole2Y;
+          const d1 = Math.pow(r1x * r1x + r1y * r1y + 0.025, 1.5);
+          const d2 = Math.pow(r2x * r2x + r2y * r2y + 0.025, 1.5);
+          const fx = r1x / d1 - r2x / d2;
+          const fy = r1y / d1 - r2y / d2;
+          const fn = Math.hypot(fx, fy) + 1e-4;
+          const travel = Math.hypot(dx, dy);
+          const amp = Math.min(0.055, travel * 0.48 + 0.012) * env;
+          x = clamp01(x + (fx / fn) * amp);
+          y = clamp01(y + (fy / fn) * amp);
+          sc = 1.0 + 0.2 * env;
+        } else if (style === 'blackhole') {
+          // Orbital slingshot around a gently drifting gravitational well
+          const rx = x - bhX;
+          const ry = y - bhY;
+          const dist = Math.hypot(rx, ry) + 0.03;
+          const travel = Math.hypot(dx, dy);
+          const twist = Math.min(2.2, (0.45 + travel * 2.5) / (dist + 0.25)) * env;
+          const ca = Math.cos(twist);
+          const sa = Math.sin(twist);
+          const pull = 1.0 - 0.16 * env / (dist + 0.35);
+          x = clamp01(bhX + (rx * ca - ry * sa) * pull);
+          y = clamp01(bhY + (rx * sa + ry * ca) * pull);
+          sc = 1.0 + Math.min(0.38, 0.18 * env / (dist + 0.25));
+        } else if (style === 'pixel_rain') {
+          // Column-staggered Matrix digital rain cascade
+          const col = Math.floor(ax * 28.0);
+          const colHash = Math.sin(col * 91.7 + Math.floor(tClock * 2.0) * 13.3) * 0.5 + 0.5;
+          const localU = easeInOutCubic(clamp01(f * 1.45 - colHash * 0.45));
+          const drop = env * (0.04 + 0.06 * colHash) * Math.min(1.0, Math.hypot(dx, dy) * 6.0 + 0.3);
+          x = ax + dx * localU;
+          y = clamp01(ay + dy * localU + drop);
+          sc = 1.0 + 0.22 * env * colHash;
         } else if (style === 'ripple') {
           // Staggered radial/diagonal pond ripple phase delay
           const wave = Math.sin(Math.hypot(ax - 0.5, ay - 0.5) * 14.0 - tClock * 4.0) * 0.5 + 0.5;
@@ -2427,7 +2782,17 @@ export class MorphRenderer {
     if (this.gl) {
       const prevMode = this.mode;
       this.mode = style === 'voronoi' ? 'voronoi' : 'direct';
-      const activeProg = (style === 'syrup' || style === 'liquid' || style === 'jelly' || style === 'drip' || style === 'swarm')
+      const isStateful =
+        style === 'syrup'
+        || style === 'liquid'
+        || style === 'jelly'
+        || style === 'drip'
+        || style === 'swarm'
+        || style === 'flocking'
+        || style === 'edge_cling'
+        || style === 'edge_orbit'
+        || style === 'embers';
+      const activeProg = isStateful
         ? 0.5
         : (f > 0.002 && f < 0.998 ? f : (this.shape === 'voronoi' || style === 'voronoi' ? 0.5 : 0));
       this._drawWebGL(activeProg, uploadColors);
