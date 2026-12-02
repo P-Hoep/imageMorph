@@ -8,6 +8,14 @@ edition = "2021"
 name = "imagemorph_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "imagemorph-studio"
+path = "src/main.rs"
+
+[[bin]]
+name = "imagemorph-mcp"
+path = "src/bin/mcp.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -20,6 +28,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "0.4"
 rayon = "1.12"
 gif = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 wgpu = "24"
 
 [profile.release]

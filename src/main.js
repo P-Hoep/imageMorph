@@ -1,5 +1,5 @@
 import { PRESETS, getPresetCanvas } from './presets.js';
-import { loadImageFromFile, sampleImageToGrid, renderThumbnailDataUrl } from './imageUtils.js';
+import { loadImageFromFile, sampleImageToGrid, sampleImageToRect, renderThumbnailDataUrl } from './imageUtils.js';
 import { MorphRenderer, ANIMATION_MODES } from './renderer.js';
 import { LiveDrawEngine } from './drawMode.js';
 import { getWebGPUEngine, solveImageWebGPU } from './webgpuSolver.js';
@@ -116,7 +116,9 @@ const state = {
   targetName: 'Pop Portrait',
   sourceRef: { type: 'preset', id: 'sunset' },
   targetRef: { type: 'preset', id: 'portrait' },
-  size: 128,
+  maxRes: 128,
+  gridW: 128,
+  gridH: 128,
   algorithm: 'genetic',
   proximityWeight: 0.18,
   moveThreshold: 0,
@@ -502,6 +504,55 @@ btnDrawToMorph.addEventListener('click', async () => {
   triggerSolve();
 });
 
+function fitCanvasFrameToAspect() {
+  const w = state.gridW || 128;
+  const h = state.gridH || 128;
+  const aspect = w / h;
+
+  const stageEl = canvasFrame.parentElement;
+  const availW = Math.min(720, Math.max(280, (stageEl ? stageEl.clientWidth : 680) - 4));
+  const availH = Math.min(680, Math.max(260, Math.round(window.innerHeight * 0.68)));
+
+  let boxW = availW;
+  let boxH = boxW / aspect;
+  if (boxH > availH) {
+    boxH = availH;
+    boxW = boxH * aspect;
+  }
+
+  canvasFrame.style.aspectRatio = `${w} / ${h}`;
+  canvasFrame.style.width = `${Math.round(boxW)}px`;
+  canvasFrame.style.height = `${Math.round(boxH)}px`;
+  canvasFrame.style.maxWidth = 'none';
+
+  renderer.resize(boxW, boxH);
+  if (state.hasData) {
+    renderer.renderFrame(state.progress, 1 / 60, false);
+  }
+}
+
+function computeImageGridDims() {
+  const mainImg = state.targetImage || state.sourceImage;
+  const nw = mainImg ? (mainImg.naturalWidth || mainImg.width || 512) : 512;
+  const nh = mainImg ? (mainImg.naturalHeight || mainImg.height || 512) : 512;
+  const aspect = Math.max(0.25, Math.min(4.0, nw / Math.max(1, nh)));
+
+  let w, h;
+  if (aspect >= 1) {
+    w = state.maxRes;
+    h = Math.max(24, Math.round(state.maxRes / aspect));
+  } else {
+    h = state.maxRes;
+    w = Math.max(24, Math.round(state.maxRes * aspect));
+  }
+  w = Math.max(24, w & ~1);
+  h = Math.max(24, h & ~1);
+  state.gridW = w;
+  state.gridH = h;
+  resolutionBadge.textContent = `${w} × ${h}`;
+  fitCanvasFrameToAspect();
+}
+
 // Worker / WebGPU Orchestration
 async function triggerSolve() {
   if (!state.sourceImage || !state.targetImage) return;
@@ -517,15 +568,17 @@ async function triggerSolve() {
   state.jobId++;
   const currentJob = state.jobId;
   state.isSolving = true;
+  computeImageGridDims();
 
   solveOverlay.hidden = false;
   solveStage.textContent = 'Sampling image grids…';
   solveProgressFill.style.width = '4%';
   solvePct.textContent = '4%';
 
-  const size = state.size;
-  const srcRgba = sampleImageToGrid(state.sourceImage, size, state.cropMode);
-  const dstRgba = sampleImageToGrid(state.targetImage, size, state.cropMode);
+  const { gridW, gridH } = state;
+  const count = gridW * gridH;
+  const srcRgba = sampleImageToRect(state.sourceImage, gridW, gridH, state.cropMode);
+  const dstRgba = sampleImageToRect(state.targetImage, gridW, gridH, state.cropMode);
 
   // Keep copies for the renderer after solver finishes
   const srcCopy = new Uint8ClampedArray(srcRgba);
@@ -537,12 +590,12 @@ async function triggerSolve() {
     state.hasData = true;
     solveOverlay.hidden = true;
 
-    renderer.setData(size, srcCopy, dstCopy, sourceToTarget, snapshots);
+    renderer.setData(gridW, gridH, srcCopy, dstCopy, sourceToTarget, snapshots);
 
     statEngine.textContent = engineLabel === 'webgpu' ? '⚡ WebGPU' : 'CPU';
     statEngine.classList.toggle('gpu', engineLabel === 'webgpu');
-    statPixels.textContent = `${(size * size).toLocaleString()} px`;
-    const movedPct = Math.round((movedCount / (size * size)) * 100);
+    statPixels.textContent = `${count.toLocaleString()} px`;
+    const movedPct = Math.round((movedCount / count) * 100);
     statMoved.textContent = `Moved ${movedPct}%`;
     statTime.textContent = `${elapsedMs} ms`;
     statError.textContent = `ΔRGB ${avgColorError.toFixed(1)}`;
@@ -561,7 +614,8 @@ async function triggerSolve() {
   if (state.algorithm === 'genetic') {
     try {
       const gpuResult = await solveImageWebGPU({
-        size,
+        width: gridW,
+        height: gridH,
         srcRgba,
         dstRgba,
         proximityWeight: state.proximityWeight,
@@ -578,7 +632,7 @@ async function triggerSolve() {
         onPreview: (s2t) => {
           if (currentJob !== state.jobId) return;
           if (state.activeTab === 'morph' && !state.isExportingGif) {
-            renderer.setData(size, srcCopy, dstCopy, s2t, []);
+            renderer.setData(gridW, gridH, srcCopy, dstCopy, s2t, []);
             renderer.renderFrame(1.0, 1 / 60, false);
           }
         },
@@ -615,7 +669,7 @@ async function triggerSolve() {
       solvePct.textContent = `${pct}%`;
     } else if (msg.type === 'preview') {
       if (state.activeTab === 'morph' && !state.isExportingGif) {
-        renderer.setData(size, srcCopy, dstCopy, msg.sourceToTarget, []);
+        renderer.setData(gridW, gridH, srcCopy, dstCopy, msg.sourceToTarget, []);
         renderer.renderFrame(1.0, 1 / 60, false);
       }
     } else if (msg.type === 'done') {
@@ -639,7 +693,8 @@ async function triggerSolve() {
   worker.postMessage(
     {
       jobId: currentJob,
-      size,
+      width: gridW,
+      height: gridH,
       srcRgba,
       dstRgba,
       algorithm: state.algorithm,
@@ -653,13 +708,7 @@ async function triggerSolve() {
 
 // Responsive Canvas Sizing
 function syncCanvasSize() {
-  const rect = canvasFrame.getBoundingClientRect();
-  if (rect.width > 0) {
-    renderer.resize(rect.width);
-    if (state.hasData) {
-      renderer.renderFrame(state.progress, 1 / 60, false);
-    }
-  }
+  fitCanvasFrameToAspect();
 }
 
 window.addEventListener('resize', syncCanvasSize);
@@ -711,8 +760,8 @@ algorithmSelect.addEventListener('change', () => {
 });
 
 resolutionSelect.addEventListener('change', () => {
-  state.size = parseInt(resolutionSelect.value, 10);
-  resolutionBadge.textContent = `${state.size} × ${state.size}`;
+  state.maxRes = parseInt(resolutionSelect.value, 10);
+  computeImageGridDims();
   triggerSolve();
 });
 
@@ -920,7 +969,10 @@ btnStartGifExport.addEventListener('click', async () => {
   if (!state.hasData || state.isExportingGif) return;
   closeGifModal();
 
-  const gifSize = parseInt(gifSizeSelect.value, 10);
+  const gifMax = parseInt(gifSizeSelect.value, 10);
+  const aspect = state.gridW / Math.max(1, state.gridH);
+  const gifW = aspect >= 1 ? gifMax : Math.max(32, Math.round(gifMax * aspect) & ~1);
+  const gifH = aspect >= 1 ? Math.max(32, Math.round(gifMax / aspect) & ~1) : gifMax;
   const fps = parseInt(gifFpsSelect.value, 10);
   const holdSec = parseInt(gifHoldSlider.value, 10) / 10;
   const isBoomerang = state.gifLoopMode === 'boomerang';
@@ -948,8 +1000,8 @@ btnStartGifExport.addEventListener('click', async () => {
   const holdCs = Math.max(frameDelayCs, Math.round(holdSec * 100));
 
   const captureCanvas = document.createElement('canvas');
-  captureCanvas.width = gifSize;
-  captureCanvas.height = gifSize;
+  captureCanvas.width = gifW;
+  captureCanvas.height = gifH;
   const capCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
   capCtx.imageSmoothingEnabled = true;
   capCtx.imageSmoothingQuality = 'high';
@@ -961,8 +1013,8 @@ btnStartGifExport.addEventListener('click', async () => {
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     renderer.renderFrame(t, dt, i > 0 && i < steps);
-    capCtx.drawImage(canvas, 0, 0, gifSize, gifSize);
-    uniqueFrames.push(capCtx.getImageData(0, 0, gifSize, gifSize).data);
+    capCtx.drawImage(canvas, 0, 0, gifW, gifH);
+    uniqueFrames.push(capCtx.getImageData(0, 0, gifW, gifH).data);
 
     if (i % 4 === 0 || i === steps) {
       const pct = Math.round((i / steps) * 20);
@@ -1033,8 +1085,8 @@ btnStartGifExport.addEventListener('click', async () => {
 
   gifWorker.postMessage(
     {
-      width: gifSize,
-      height: gifSize,
+      width: gifW,
+      height: gifH,
       frames: uniqueFrames,
       frameOrder,
       delaysCs,

@@ -24,6 +24,8 @@ export async function getNativeBackendInfo() {
 
 export async function solveImageNative({
   size,
+  width: inW,
+  height: inH,
   srcRgba,
   dstRgba,
   algorithm,
@@ -33,15 +35,17 @@ export async function solveImageNative({
 }) {
   if (!isTauriNative()) return null;
 
-  const imgBytes = size * size * 4;
+  const width = inW || size;
+  const height = inH || size;
+  const imgBytes = width * height * 4;
   const payload = new Uint8Array(24 + imgBytes * 2);
   const dv = new DataView(payload.buffer);
-  dv.setUint32(0, size, true);
-  dv.setUint32(4, algorithm === 'sort' ? 1 : 0, true);
-  dv.setUint32(8, qualityToId(quality), true);
-  dv.setFloat32(12, proximityWeight, true);
-  dv.setFloat32(16, moveThreshold, true);
-  dv.setUint32(20, 0, true);
+  dv.setUint32(0, width, true);
+  dv.setUint32(4, height, true);
+  dv.setUint32(8, algorithm === 'sort' ? 1 : 0, true);
+  dv.setUint32(12, qualityToId(quality), true);
+  dv.setFloat32(16, proximityWeight, true);
+  dv.setFloat32(20, moveThreshold, true);
   payload.set(srcRgba, 24);
   payload.set(dstRgba, 24 + imgBytes);
 

@@ -2,5 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    imagemorph_studio_lib::run()
+    if std::env::args().any(|a| a == "--mcp") {
+        imagemorph_studio_lib::run_mcp_stdio();
+    } else {
+        imagemorph_studio_lib::run();
+    }
 }

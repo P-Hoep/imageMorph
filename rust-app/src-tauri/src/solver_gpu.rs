@@ -332,7 +332,8 @@ impl GpuSolverEngine {
 
     pub fn solve_image(
         &self,
-        size: u32,
+        width: u32,
+        height: u32,
         src_rgba: &[u8],
         dst_rgba: &[u8],
         proximity_weight: f32,
@@ -340,7 +341,7 @@ impl GpuSolverEngine {
         quality: &str,
     ) -> ImageSolveOutput {
         let t0 = Instant::now();
-        let count = (size as usize) * (size as usize);
+        let count = (width as usize) * (height as usize);
         let byte_len = (count * 4) as u64;
 
         let src_u32 = pack_rgba(src_rgba, count);
@@ -351,8 +352,8 @@ impl GpuSolverEngine {
         let mut init_prev = vec![0u32; count];
         for i in 0..count {
             init_perm[i] = i as u32;
-            let x = (i as u32) % size;
-            let y = (i as u32) / size;
+            let x = (i as u32) % width;
+            let y = (i as u32) / width;
             init_prev[i] = (y << 16) | x;
         }
 
@@ -396,7 +397,7 @@ impl GpuSolverEngine {
 
         let simple_uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("simpleUniform"),
-            contents: bytemuck::cast_slice(&[size, count as u32, 0u32, 0u32]),
+            contents: bytemuck::cast_slice(&[width, count as u32, 0u32, 0u32]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
 
@@ -414,7 +415,7 @@ impl GpuSolverEngine {
             _ => 6,
         };
         let max_frac = (0.52 * (1.0 - proximity_weight.powf(1.5) * 0.72)).max(0.15);
-        let schedule = build_stride_schedule(size, size, rounds, max_frac);
+        let schedule = build_stride_schedule(width, height, rounds, max_frac);
 
         const UNIFORM_STRIDE: usize = 256;
         let batch_size = 48usize;
@@ -455,7 +456,8 @@ impl GpuSolverEngine {
             ],
         });
 
-        let wg = (size + 15) / 16;
+        let wg_x = (width + 15) / 16;
+        let wg_y = (height + 15) / 16;
         let wg1d = ((count as u32) + 255) / 256;
 
         let mut snapshots = Vec::new();
@@ -469,8 +471,8 @@ impl GpuSolverEngine {
             let n = (schedule.len() - start).min(batch_size);
             let ubytes = pack_uniform_batch(
                 &schedule[start..start + n],
-                size,
-                size,
+                width,
+                height,
                 prox_k,
                 home_bonus,
                 UNIFORM_STRIDE,
@@ -483,7 +485,7 @@ impl GpuSolverEngine {
                 pass.set_pipeline(&self.swap_pipeline);
                 for i in 0..n {
                     pass.set_bind_group(0, &swap_bg, &[(i * UNIFORM_STRIDE) as u32]);
-                    pass.dispatch_workgroups(wg, wg, 1);
+                    pass.dispatch_workgroups(wg_x, wg_y, 1);
                 }
             }
             self.queue.submit(Some(enc.finish()));

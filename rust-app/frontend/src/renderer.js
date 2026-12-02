@@ -568,15 +568,15 @@ export class MorphRenderer {
     }
   }
 
-  setData(size, srcRgba, dstRgba, sourceToTarget, snapshots) {
-    this.size = size;
-    this.gridW = size;
-    this.gridH = size;
-    const count = size * size;
+  setData(gridW, gridH, srcRgba, dstRgba, sourceToTarget, snapshots) {
+    this.gridW = gridW;
+    this.gridH = gridH;
+    this.size = Math.max(gridW, gridH);
+    const count = gridW * gridH;
     this.count = count;
     this.snapshots = snapshots || [];
 
-    // Re-check canvas backing resolution for high-res grids (e.g. 512x512)
+    // Re-check canvas backing resolution for high-res rectangular grids
     this.resize(this.cssWidth, this.cssHeight);
 
     // Partition into stationary pixels [0..stationaryCount-1] and moving pixels [stationaryCount..count-1]
@@ -607,13 +607,14 @@ export class MorphRenderer {
     this.species = new Uint8Array(count);
     this.agentHeading = new Float32Array(count);
 
-    this.physGridSize = Math.min(64, Math.max(20, Math.floor(size * 0.35)));
+    this.physGridSize = Math.min(64, Math.max(20, Math.floor(this.size * 0.35)));
     const gTotal = this.physGridSize * this.physGridSize;
     this.physGridCount = new Int32Array(gTotal);
     this.physGridSumX = new Float32Array(gTotal);
     this.physGridSumY = new Float32Array(gTotal);
 
-    const invN = 1 / size;
+    const invW = 1 / gridW;
+    const invH = 1 / gridH;
     let rng = 2463534242;
     let statPtr = 0;
     let movePtr = stationaryCount;
@@ -623,17 +624,17 @@ export class MorphRenderer {
       const idx = t === s ? statPtr++ : movePtr++;
       this.origIndexOf[idx] = s;
 
-      const gx = s % size;
-      const gy = (s / size) | 0;
-      const sxVal = (gx + 0.5) * invN;
-      const syVal = (gy + 0.5) * invN;
+      const gx = s % gridW;
+      const gy = (s / gridW) | 0;
+      const sxVal = (gx + 0.5) * invW;
+      const syVal = (gy + 0.5) * invH;
       this.sx[idx] = sxVal;
       this.sy[idx] = syVal;
 
-      const tgx = t % size;
-      const tgy = (t / size) | 0;
-      this.tx[idx] = (tgx + 0.5) * invN;
-      this.ty[idx] = (tgy + 0.5) * invN;
+      const tgx = t % gridW;
+      const tgy = (t / gridW) | 0;
+      this.tx[idx] = (tgx + 0.5) * invW;
+      this.ty[idx] = (tgy + 0.5) * invH;
 
       // Pre-fill stationary positions & scales once — they never need to change!
       const i2 = idx << 1;
@@ -679,7 +680,7 @@ export class MorphRenderer {
     this.trailMap.fill(0);
 
     // Precompute Sobel edge magnitude & contour tangent field from source + target
-    this._computeSobelEdges(size, size, srcRgba, dstRgba, this.origIndexOf, sourceToTarget);
+    this._computeSobelEdges(gridW, gridH, srcRgba, dstRgba, this.origIndexOf, sourceToTarget);
 
     this.resetPhysics(0);
     this.colorsDirty = true;
@@ -1316,8 +1317,10 @@ export class MorphRenderer {
 
     const snapA = snaps[idxA];
     const snapB = snaps[idxB];
-    const size = this.size;
-    const invN = 1 / size;
+    const gridW = this.gridW || this.size;
+    const gridH = this.gridH || this.size;
+    const invW = 1 / gridW;
+    const invH = 1 / gridH;
     const pos = this.posBuf;
     const scl = this.scaleBuf;
     const orig = this.origIndexOf;
@@ -1326,10 +1329,10 @@ export class MorphRenderer {
       const s = orig[i];
       const a = snapA[s];
       const b = snapB[s];
-      const ax = ((a % size) + 0.5) * invN;
-      const ay = (((a / size) | 0) + 0.5) * invN;
-      const bx = ((b % size) + 0.5) * invN;
-      const by = (((b / size) | 0) + 0.5) * invN;
+      const ax = ((a % gridW) + 0.5) * invW;
+      const ay = (((a / gridW) | 0) + 0.5) * invH;
+      const bx = ((b % gridW) + 0.5) * invW;
+      const by = (((b / gridW) | 0) + 0.5) * invH;
 
       const i2 = i << 1;
       pos[i2] = ax + (bx - ax) * frac;

@@ -24,22 +24,24 @@ fn invert_perm(perm: &[u32]) -> Vec<u32> {
 }
 
 pub fn solve_image_sort(
-    size: u32,
+    width: u32,
+    height: u32,
     src_rgba: &[u8],
     dst_rgba: &[u8],
     proximity_weight: f32,
 ) -> ImageSolveOutput {
     let t0 = Instant::now();
-    let count = (size as usize) * (size as usize);
+    let count = (width as usize) * (height as usize);
     let spatial_mix = proximity_weight.powf(1.5) * 900.0;
-    let inv_s = 1.0 / size as f32;
+    let inv_w = 1.0 / width as f32;
+    let inv_h = 1.0 / height as f32;
 
     let mut src_idx: Vec<(f32, u32)> = (0..count)
         .into_par_iter()
         .map(|i| {
             let o = i * 4;
-            let x = (i as u32 % size) as f32 * inv_s;
-            let y = (i as u32 / size) as f32 * inv_s;
+            let x = (i as u32 % width) as f32 * inv_w;
+            let y = (i as u32 / width) as f32 * inv_h;
             let lum = 0.299 * src_rgba[o] as f32
                 + 0.587 * src_rgba[o + 1] as f32
                 + 0.114 * src_rgba[o + 2] as f32;
@@ -52,8 +54,8 @@ pub fn solve_image_sort(
         .into_par_iter()
         .map(|i| {
             let o = i * 4;
-            let x = (i as u32 % size) as f32 * inv_s;
-            let y = (i as u32 / size) as f32 * inv_s;
+            let x = (i as u32 % width) as f32 * inv_w;
+            let y = (i as u32 / width) as f32 * inv_h;
             let lum = 0.299 * dst_rgba[o] as f32
                 + 0.587 * dst_rgba[o + 1] as f32
                 + 0.114 * dst_rgba[o + 2] as f32;
@@ -84,7 +86,8 @@ pub fn solve_image_sort(
 }
 
 pub fn solve_image_cpu(
-    size: u32,
+    width: u32,
+    height: u32,
     src_rgba: &[u8],
     dst_rgba: &[u8],
     proximity_weight: f32,
@@ -92,7 +95,8 @@ pub fn solve_image_cpu(
     quality: &str,
 ) -> ImageSolveOutput {
     let t0 = Instant::now();
-    let count = (size as usize) * (size as usize);
+    let count = (width as usize) * (height as usize);
+    let max_dim = width.max(height);
     let mut perm: Vec<u32> = (0..count as u32).collect();
     let mut snapshots = vec![perm.clone()];
 
@@ -108,7 +112,7 @@ pub fn solve_image_cpu(
         "high" => 110,
         _ => 64,
     };
-    let mut rng: u32 = 42_069 + size;
+    let mut rng: u32 = 42_069 + width * 17 + height;
     let mut next_u32 = || -> u32 {
         rng ^= rng << 13;
         rng ^= rng >> 17;
@@ -118,19 +122,19 @@ pub fn solve_image_cpu(
 
     for pass in 0..passes {
         let p = pass as f32 / passes as f32;
-        let max_rad = ((size as f32) * (1.0 - p * 0.9).powf(1.7)).max(2.0) as i32;
+        let max_rad = ((max_dim as f32) * (1.0 - p * 0.9).powf(1.7)).max(2.0) as i32;
         for _ in 0..count {
             let a = (next_u32() as usize) % count;
             let b = if (next_u32() & 7) == 0 {
                 (next_u32() as usize) % count
             } else {
-                let ax = (a as u32 % size) as i32;
-                let ay = (a as u32 / size) as i32;
+                let ax = (a as u32 % width) as i32;
+                let ay = (a as u32 / width) as i32;
                 let ox = ((next_u32() % (max_rad as u32 * 2 + 1)) as i32) - max_rad;
                 let oy = ((next_u32() % (max_rad as u32 * 2 + 1)) as i32) - max_rad;
-                let bx = (ax + ox).clamp(0, size as i32 - 1) as usize;
-                let by = (ay + oy).clamp(0, size as i32 - 1) as usize;
-                by * (size as usize) + bx
+                let bx = (ax + ox).clamp(0, width as i32 - 1) as usize;
+                let by = (ay + oy).clamp(0, height as i32 - 1) as usize;
+                by * (width as usize) + bx
             };
             if a == b {
                 continue;
@@ -153,10 +157,10 @@ pub fn solve_image_cpu(
                 dst_rgba[bo], dst_rgba[bo + 1], dst_rgba[bo + 2],
             );
             if prox_k > 0.0 {
-                let (ax, ay) = ((a as u32 % size) as f32, (a as u32 / size) as f32);
-                let (bx, by) = ((b as u32 % size) as f32, (b as u32 / size) as f32);
-                let (sax, say) = ((sa as u32 % size) as f32, (sa as u32 / size) as f32);
-                let (sbx, sby) = ((sb as u32 % size) as f32, (sb as u32 / size) as f32);
+                let (ax, ay) = ((a as u32 % width) as f32, (a as u32 / width) as f32);
+                let (bx, by) = ((b as u32 % width) as f32, (b as u32 / width) as f32);
+                let (sax, say) = ((sa as u32 % width) as f32, (sa as u32 / width) as f32);
+                let (sbx, sby) = ((sb as u32 % width) as f32, (sb as u32 / width) as f32);
                 cur += prox_k * ((sax - ax).powi(2) + (say - ay).powi(2) + (sbx - bx).powi(2) + (sby - by).powi(2));
                 swp += prox_k * ((sbx - ax).powi(2) + (sby - ay).powi(2) + (sax - bx).powi(2) + (say - by).powi(2));
             }

@@ -390,6 +390,8 @@ function packUniformBatch(schedule, startIdx, n, width, height, proxK, homeBonus
  */
 export async function solveImageWebGPU({
   size,
+  width: inW,
+  height: inH,
   srcRgba,
   dstRgba,
   proximityWeight = 0.18,
@@ -403,8 +405,8 @@ export async function solveImageWebGPU({
   if (!gpu) return null;
 
   const { device, swapBGL, swapPipeline, invertPipeline } = gpu;
-  const width = size;
-  const height = size;
+  const width = inW || size;
+  const height = inH || size;
   const count = width * height;
   const t0 = performance.now();
 

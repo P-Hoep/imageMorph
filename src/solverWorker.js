@@ -79,11 +79,11 @@ function invertPermutation(targetToSource, count) {
  * Exponential proximity scale so 0% = pure color match, 20-35% = balanced,
  * 65-85% = subtle local shifts, 90-100% = ultra-subtle micro-shifts.
  */
-function computeProxK(proximityWeight, size) {
+function computeProxK(proximityWeight, count) {
   if (proximityWeight <= 0.001) return 0;
   // Exponential curve: 0% = pure color match, 45% = balanced local, 76% = subtle Obamify, 95% = ultra-subtle
   const shaped = Math.pow(proximityWeight, 3.0) * 850000;
-  return shaped / (2 * size * size);
+  return shaped / (2 * count);
 }
 
 /**
@@ -119,9 +119,10 @@ function buildLockedMask(src, dst, count, moveThreshold) {
  * Algorithm 1: Genetic / Coarse-to-Fine Pairwise Swapper (Obamify-inspired)
  * Highly optimized for up to 512x512 (262,144 pixels).
  */
-function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview) {
-  const count = size * size;
-  const rng = createRng(42069 + size);
+function solveGenetic(width, height, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview) {
+  const count = width * height;
+  const maxDim = Math.max(width, height);
+  const rng = createRng(42069 + width * 17 + height);
 
   const perm = new Int32Array(count);
   for (let i = 0; i < count; i++) perm[i] = i;
@@ -135,24 +136,21 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
     return { perm, snapshots: [snap, new Int32Array(snap)] };
   }
 
-  const proxK = computeProxK(proximityWeight, size);
-  // Subtle movement hysteresis penalty: small cost to break a pixel out of its home slot
+  const proxK = computeProxK(proximityWeight, count);
   const homeBonus = Math.pow(proximityWeight, 2.5) * 1400 + Math.pow(moveThreshold, 2.0) * 1600;
 
   const srArr = src.r, sgArr = src.g, sbArr = src.b;
   const drArr = dst.r, dgArr = dst.g, dbArr = dst.b;
 
-  // Scale pass count gracefully so high-res grids stay responsive on CPU fallback
-  const resScale = size <= 128 ? 1.0 : size <= 256 ? 0.62 : size <= 384 ? 0.42 : size <= 512 ? 0.30 : size <= 768 ? 0.16 : 0.10;
+  const resScale = maxDim <= 128 ? 1.0 : maxDim <= 256 ? 0.62 : maxDim <= 384 ? 0.42 : maxDim <= 512 ? 0.30 : maxDim <= 768 ? 0.16 : 0.10;
   const basePasses = quality === 'fast' ? 55 : quality === 'high' ? 185 : 105;
   const totalPasses = Math.max(14, Math.round(basePasses * resScale));
-  const attemptsPerPass = Math.max(activeCount, Math.round(activeCount * (size >= 384 ? 1.25 : 1.85)));
+  const attemptsPerPass = Math.max(activeCount, Math.round(activeCount * (maxDim >= 384 ? 1.25 : 1.85)));
 
-  const totalSnapshots = size >= 768 ? 6 : size >= 384 ? 14 : 22;
+  const totalSnapshots = maxDim >= 768 ? 6 : maxDim >= 384 ? 14 : 22;
   const snapshots = [invertPermutation(perm, count)];
   const snapshotInterval = Math.max(1, Math.floor(totalPasses / (totalSnapshots - 1)));
 
-  // High proximity importance shrinks the initial search radius so subtle mode focuses locally
   const startRadiusFrac = Math.max(0.12, 1.0 - Math.pow(proximityWeight, 1.4) * 0.85);
   const globalChanceBase = Math.max(0.02, 0.30 * (1 - proximityWeight * 0.92));
   let lastPreviewTime = performance.now();
@@ -161,7 +159,7 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
     const progress = pass / totalPasses;
     const maxRadius = Math.max(
       2,
-      Math.round(size * startRadiusFrac * Math.pow(1 - progress * 0.92, 1.8))
+      Math.round(maxDim * startRadiusFrac * Math.pow(1 - progress * 0.92, 1.8))
     );
     const globalChance = progress < 0.55 ? globalChanceBase : globalChanceBase * 0.4;
 
@@ -172,15 +170,15 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
       if (rng() < globalChance) {
         b = freeIndices ? freeIndices[(rng() * activeCount) | 0] : ((rng() * count) | 0);
       } else {
-        const ax = a % size;
-        const ay = (a / size) | 0;
+        const ax = a % width;
+        const ay = (a / width) | 0;
         let bx = ax + (((rng() * 2 - 1) * maxRadius) | 0);
         let by = ay + (((rng() * 2 - 1) * maxRadius) | 0);
         if (bx < 0) bx = 0;
-        else if (bx >= size) bx = size - 1;
+        else if (bx >= width) bx = width - 1;
         if (by < 0) by = 0;
-        else if (by >= size) by = size - 1;
-        b = by * size + bx;
+        else if (by >= height) by = height - 1;
+        b = by * width + bx;
         if (locked[b]) continue;
       }
 
@@ -189,13 +187,11 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
       const sa = perm[a];
       const sb = perm[b];
 
-      // Inlined perceptual color + spatial cost for maximum JS JIT speed
-      const ax = a % size, ay = (a / size) | 0;
-      const bx = b % size, by = (b / size) | 0;
-      const sax = sa % size, say = (sa / size) | 0;
-      const sbx = sb % size, sby = (sb / size) | 0;
+      const ax = a % width, ay = (a / width) | 0;
+      const bx = b % width, by = (b / width) | 0;
+      const sax = sa % width, say = (sa / width) | 0;
+      const sbx = sb % width, sby = (sb / width) | 0;
 
-      // Current: sa -> a, sb -> b
       let dr = srArr[sa] - drArr[a], dg = sgArr[sa] - dgArr[a], db = sbArr[sa] - dbArr[a];
       let rm = (srArr[sa] + drArr[a]) * 0.5;
       let cur = (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
@@ -204,7 +200,6 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
       rm = (srArr[sb] + drArr[b]) * 0.5;
       cur += (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
 
-      // Swapped: sb -> a, sa -> b
       dr = srArr[sb] - drArr[a]; dg = sgArr[sb] - dgArr[a]; db = sbArr[sb] - dbArr[a];
       rm = (srArr[sb] + drArr[a]) * 0.5;
       let swp = (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
@@ -241,7 +236,7 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
     }
 
     if (pass % 2 === 0 || pass === totalPasses - 1) {
-      onProgress((pass + 1) / totalPasses, `Optimizing ${size}×${size} pixel swaps…`);
+      onProgress((pass + 1) / totalPasses, `Optimizing ${width}×${height} pixel swaps…`);
       const now = performance.now();
       if (onPreview && now - lastPreviewTime >= 160 && pass < totalPasses - 1) {
         lastPreviewTime = now;
@@ -257,11 +252,11 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
 /**
  * Algorithm 2: Instant Luminance + Hue Bucket Sorting (respects locked stationary pixels)
  */
-function solveLuminanceSort(size, src, dst, proximityWeight, moveThreshold, onProgress) {
-  const count = size * size;
+function solveLuminanceSort(width, height, src, dst, proximityWeight, moveThreshold, onProgress) {
+  const count = width * height;
   onProgress(0.15, 'Computing perceptual keys…');
 
-  const { locked, freeIndices } = buildLockedMask(src, dst, count, moveThreshold);
+  const { freeIndices } = buildLockedMask(src, dst, count, moveThreshold);
   const perm = new Int32Array(count);
   for (let i = 0; i < count; i++) perm[i] = i;
 
@@ -282,8 +277,8 @@ function solveLuminanceSort(size, src, dst, proximityWeight, moveThreshold, onPr
 
     for (let k = 0; k < activeCount; k++) {
       const i = active[k];
-      const x = (i % size) / size;
-      const y = ((i / size) | 0) / size;
+      const x = (i % width) / width;
+      const y = ((i / width) | 0) / height;
       const spatial = (x + y * 1.37) * spatialMix;
 
       const sLum = 0.299 * src.r[i] + 0.587 * src.g[i] + 0.114 * src.b[i];
@@ -304,7 +299,7 @@ function solveLuminanceSort(size, src, dst, proximityWeight, moveThreshold, onPr
     }
   }
 
-  const snapSteps = size >= 384 ? 12 : 18;
+  const snapSteps = Math.max(width, height) >= 384 ? 12 : 18;
   const snapshots = buildSwapSnapshotsFromFinal(perm, count, snapSteps);
   onProgress(1, 'Done');
   return { perm, snapshots };
@@ -357,7 +352,7 @@ function buildSwapSnapshotsFromFinal(finalPerm, count, steps = 18) {
  */
 function solveAuctionExact(n, src, dst, proximityWeight, onProgress, progressStart, progressEnd) {
   const count = n * n;
-  const proxK = computeProxK(proximityWeight, n);
+  const proxK = computeProxK(proximityWeight, count);
 
   const sx = new Int16Array(count);
   const sy = new Int16Array(count);
@@ -443,23 +438,24 @@ function solveAuctionExact(n, src, dst, proximityWeight, onProgress, progressSta
   return ownerOfTarget;
 }
 
-function downsampleRGB(src, size, coarseSize) {
+function downsampleRGBRect(src, width, height, coarseSize) {
   const count = coarseSize * coarseSize;
   const r = new Uint8Array(count);
   const g = new Uint8Array(count);
   const b = new Uint8Array(count);
-  const scale = size / coarseSize;
+  const scaleX = width / coarseSize;
+  const scaleY = height / coarseSize;
 
   for (let cy = 0; cy < coarseSize; cy++) {
     for (let cx = 0; cx < coarseSize; cx++) {
-      const x0 = Math.floor(cx * scale);
-      const x1 = Math.min(size, Math.max(x0 + 1, Math.floor((cx + 1) * scale)));
-      const y0 = Math.floor(cy * scale);
-      const y1 = Math.min(size, Math.max(y0 + 1, Math.floor((cy + 1) * scale)));
+      const x0 = Math.floor(cx * scaleX);
+      const x1 = Math.min(width, Math.max(x0 + 1, Math.floor((cx + 1) * scaleX)));
+      const y0 = Math.floor(cy * scaleY);
+      const y1 = Math.min(height, Math.max(y0 + 1, Math.floor((cy + 1) * scaleY)));
       let sr = 0, sg = 0, sb = 0, n = 0;
       for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1; x++) {
-          const idx = y * size + x;
+          const idx = y * width + x;
           sr += src.r[idx];
           sg += src.g[idx];
           sb += src.b[idx];
@@ -475,28 +471,28 @@ function downsampleRGB(src, size, coarseSize) {
   return { r, g, b };
 }
 
-function solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, quality, onProgress) {
-  const count = size * size;
+function solveOptimalTransport(width, height, src, dst, proximityWeight, moveThreshold, quality, onProgress) {
+  const count = width * height;
+  const maxDim = Math.max(width, height);
   const { locked, freeIndices } = buildLockedMask(src, dst, count, moveThreshold);
 
-  const coarseSize = Math.min(28, size);
+  const coarseSize = Math.min(28, Math.min(width, height));
   onProgress(0.05, `Computing ${coarseSize}×${coarseSize} Optimal Transport…`);
-  const cSrc = coarseSize === size ? src : downsampleRGB(src, size, coarseSize);
-  const cDst = coarseSize === size ? dst : downsampleRGB(dst, size, coarseSize);
+  const cSrc = downsampleRGBRect(src, width, height, coarseSize);
+  const cDst = downsampleRGBRect(dst, width, height, coarseSize);
   const coarsePerm = solveAuctionExact(coarseSize, cSrc, cDst, proximityWeight, onProgress, 0.05, 0.45);
 
   const perm = new Int32Array(count);
   for (let i = 0; i < count; i++) perm[i] = i;
 
-  // Lift coarse blocks for unlocked pixels only
   const bucketsSrc = Array.from({ length: coarseSize * coarseSize }, () => []);
   const bucketsDst = Array.from({ length: coarseSize * coarseSize }, () => []);
-  for (let y = 0; y < size; y++) {
-    const cy = Math.min(coarseSize - 1, Math.floor((y * coarseSize) / size));
-    for (let x = 0; x < size; x++) {
-      const idx = y * size + x;
+  for (let y = 0; y < height; y++) {
+    const cy = Math.min(coarseSize - 1, Math.floor((y * coarseSize) / height));
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
       if (locked[idx]) continue;
-      const cx = Math.min(coarseSize - 1, Math.floor((x * coarseSize) / size));
+      const cx = Math.min(coarseSize - 1, Math.floor((x * coarseSize) / width));
       const bi = cy * coarseSize + cx;
       bucketsSrc[bi].push(idx);
       bucketsDst[bi].push(idx);
@@ -516,34 +512,33 @@ function solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, q
   }
   for (let i = 0; i < leftoverDst.length; i++) perm[leftoverDst[i]] = leftoverSrc[i];
 
-  // Fine local refinement pass
   const activeCount = freeIndices ? freeIndices.length : count;
   if (activeCount >= 2) {
-    const rng = createRng(99123 + size);
-    const proxK = computeProxK(proximityWeight, size);
+    const rng = createRng(99123 + width * 17 + height);
+    const proxK = computeProxK(proximityWeight, count);
     const homeBonus = Math.pow(proximityWeight, 2.5) * 1400 + Math.pow(moveThreshold, 2.0) * 1600;
     const srArr = src.r, sgArr = src.g, sbArr = src.b;
     const drArr = dst.r, dgArr = dst.g, dbArr = dst.b;
 
-    const resScale = size <= 128 ? 1.0 : size <= 256 ? 0.58 : size <= 384 ? 0.36 : 0.24;
+    const resScale = maxDim <= 128 ? 1.0 : maxDim <= 256 ? 0.58 : maxDim <= 384 ? 0.36 : 0.24;
     const baseRefine = quality === 'fast' ? 30 : quality === 'high' ? 95 : 58;
     const refinePasses = Math.max(16, Math.round(baseRefine * resScale));
     const attemptsPerPass = Math.round(activeCount * 1.5);
 
     for (let pass = 0; pass < refinePasses; pass++) {
       const progress = pass / refinePasses;
-      const radius = Math.max(2, Math.round(size * 0.4 * Math.pow(1 - progress * 0.9, 1.6)));
+      const radius = Math.max(2, Math.round(maxDim * 0.4 * Math.pow(1 - progress * 0.9, 1.6)));
       for (let k = 0; k < attemptsPerPass; k++) {
         const a = freeIndices ? freeIndices[(rng() * activeCount) | 0] : ((rng() * count) | 0);
         let b;
         if (rng() < 0.16 * (1 - proximityWeight * 0.85)) {
           b = freeIndices ? freeIndices[(rng() * activeCount) | 0] : ((rng() * count) | 0);
         } else {
-          let bx = (a % size) + (((rng() * 2 - 1) * radius) | 0);
-          let by = ((a / size) | 0) + (((rng() * 2 - 1) * radius) | 0);
-          if (bx < 0) bx = 0; else if (bx >= size) bx = size - 1;
-          if (by < 0) by = 0; else if (by >= size) by = size - 1;
-          b = by * size + bx;
+          let bx = (a % width) + (((rng() * 2 - 1) * radius) | 0);
+          let by = ((a / width) | 0) + (((rng() * 2 - 1) * radius) | 0);
+          if (bx < 0) bx = 0; else if (bx >= width) bx = width - 1;
+          if (by < 0) by = 0; else if (by >= height) by = height - 1;
+          b = by * width + bx;
           if (locked[b]) continue;
         }
         if (a === b) continue;
@@ -564,10 +559,10 @@ function solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, q
         swp += (2 + rm * 0.00390625) * dr * dr + 4 * dg * dg + (2 + (255 - rm) * 0.00390625) * db * db;
 
         if (proxK > 0) {
-          const ax = a % size, ay = (a / size) | 0;
-          const bx = b % size, by = (b / size) | 0;
-          const sax = sa % size, say = (sa / size) | 0;
-          const sbx = sb % size, sby = (sb / size) | 0;
+          const ax = a % width, ay = (a / width) | 0;
+          const bx = b % width, by = (b / width) | 0;
+          const sax = sa % width, say = (sa / width) | 0;
+          const sbx = sb % width, sby = (sb / width) | 0;
           cur += proxK * ((sax - ax) ** 2 + (say - ay) ** 2 + (sbx - bx) ** 2 + (sby - by) ** 2);
           swp += proxK * ((sbx - ax) ** 2 + (sby - ay) ** 2 + (sax - bx) ** 2 + (say - by) ** 2);
         }
@@ -583,12 +578,12 @@ function solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, q
         }
       }
       if (pass % 2 === 0 || pass === refinePasses - 1) {
-        onProgress(0.48 + ((pass + 1) / refinePasses) * 0.48, `Refining ${size}×${size} details…`);
+        onProgress(0.48 + ((pass + 1) / refinePasses) * 0.48, `Refining ${width}×${height} details…`);
       }
     }
   }
 
-  const snapSteps = size >= 384 ? 12 : 18;
+  const snapSteps = maxDim >= 384 ? 12 : 18;
   const snapshots = buildSwapSnapshotsFromFinal(perm, count, snapSteps);
   onProgress(1, 'Done');
   return { perm, snapshots };
@@ -598,6 +593,8 @@ self.onmessage = (event) => {
   const {
     jobId,
     size,
+    width: inW,
+    height: inH,
     srcRgba,
     dstRgba,
     algorithm,
@@ -606,7 +603,9 @@ self.onmessage = (event) => {
     quality = 'balanced',
   } = event.data;
 
-  const count = size * size;
+  const width = inW || size;
+  const height = inH || size;
+  const count = width * height;
   const t0 = performance.now();
 
   const src = buildPixelArrays(srcRgba, count);
@@ -617,16 +616,16 @@ self.onmessage = (event) => {
   };
 
   const onPreview = (sourceToTarget) => {
-    self.postMessage({ type: 'preview', jobId, size, sourceToTarget }, [sourceToTarget.buffer]);
+    self.postMessage({ type: 'preview', jobId, width, height, sourceToTarget }, [sourceToTarget.buffer]);
   };
 
   let result;
   if (algorithm === 'sort') {
-    result = solveLuminanceSort(size, src, dst, proximityWeight, moveThreshold, onProgress);
+    result = solveLuminanceSort(width, height, src, dst, proximityWeight, moveThreshold, onProgress);
   } else if (algorithm === 'optimal') {
-    result = solveOptimalTransport(size, src, dst, proximityWeight, moveThreshold, quality, onProgress);
+    result = solveOptimalTransport(width, height, src, dst, proximityWeight, moveThreshold, quality, onProgress);
   } else {
-    result = solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview);
+    result = solveGenetic(width, height, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview);
   }
 
   const { perm, snapshots } = result;
@@ -640,7 +639,8 @@ self.onmessage = (event) => {
     {
       type: 'done',
       jobId,
-      size,
+      width,
+      height,
       sourceToTarget,
       snapshots,
       avgColorError,

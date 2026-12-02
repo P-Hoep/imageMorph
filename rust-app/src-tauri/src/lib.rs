@@ -1,4 +1,5 @@
 mod gif_export;
+pub mod mcp_server;
 mod solver_cpu;
 mod solver_gpu;
 
@@ -72,14 +73,15 @@ fn solve_image_binary(
         return Err("Payload too short".into());
     }
 
-    let size = read_u32(bytes, 0);
-    let algo_id = read_u32(bytes, 4);
-    let quality_id = read_u32(bytes, 8);
-    let proximity_weight = read_f32(bytes, 12);
-    let move_threshold = read_f32(bytes, 16);
+    let width = read_u32(bytes, 0);
+    let height = read_u32(bytes, 4);
+    let algo_id = read_u32(bytes, 8);
+    let quality_id = read_u32(bytes, 12);
+    let proximity_weight = read_f32(bytes, 16);
+    let move_threshold = read_f32(bytes, 20);
     let quality = quality_str(quality_id);
 
-    let count = (size as usize) * (size as usize);
+    let count = (width as usize) * (height as usize);
     let img_bytes = count * 4;
     if bytes.len() < 24 + img_bytes * 2 {
         return Err("Truncated RGBA image buffers".into());
@@ -91,17 +93,17 @@ fn solve_image_binary(
     // Auto-hybrid dispatch:
     //  - Sort -> Rayon parallel CPU
     //  - Small grids (<= 96x96) -> L2-cached Rust CPU (skips GPU submit/readback latency)
-    //  - Large grids (>= 128x128) -> Native Apple Metal (wgpu)
+    //  - Large grids (> 96x96) -> Native Apple Metal (wgpu)
     let out = if algo_id == 1 {
-        solver_cpu::solve_image_sort(size, src, dst, proximity_weight)
-    } else if size <= 96 {
-        solver_cpu::solve_image_cpu(size, src, dst, proximity_weight, move_threshold, quality)
+        solver_cpu::solve_image_sort(width, height, src, dst, proximity_weight)
+    } else if count <= 96 * 96 {
+        solver_cpu::solve_image_cpu(width, height, src, dst, proximity_weight, move_threshold, quality)
     } else {
         let guard = state.gpu.lock().unwrap();
         if let Some(gpu) = guard.as_ref() {
-            gpu.solve_image(size, src, dst, proximity_weight, move_threshold, quality)
+            gpu.solve_image(width, height, src, dst, proximity_weight, move_threshold, quality)
         } else {
-            solver_cpu::solve_image_cpu(size, src, dst, proximity_weight, move_threshold, quality)
+            solver_cpu::solve_image_cpu(width, height, src, dst, proximity_weight, move_threshold, quality)
         }
     };
 
@@ -279,6 +281,11 @@ fn encode_gif_binary(request: Request<'_>) -> Result<Response, String> {
 
     let gif_bytes = gif_export::encode_looping_gif(width, height, frames, &frame_order, &delays_cs)?;
     Ok(Response::new(gif_bytes))
+}
+
+pub fn run_mcp_stdio() {
+    let server = mcp_server::McpServer::new();
+    server.run_stdio();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
