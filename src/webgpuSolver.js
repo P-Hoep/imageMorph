@@ -166,16 +166,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-// Zero-copy GPU video frame sampler: imports decoded HTMLVideoElement directly via
-// texture_external and bilinearly downsamples into packed RGBA8 storage buffer in VRAM!
-const SAMPLE_EXTERNAL_VIDEO_WGSL = /* wgsl */ `
+// GPU video frame sampler: reads GPU-copied rgba8unorm video texture (exact visible frame)
+// and bilinearly downsamples into packed RGBA8 storage buffer in VRAM!
+const SAMPLE_VIDEO_TEX2D_WGSL = /* wgsl */ `
 struct SampleParams {
   width: u32,
   height: u32,
 };
 @group(0) @binding(0) var<uniform> sp: SampleParams;
 @group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var extTex: texture_external;
+@group(0) @binding(2) var videoTex: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read_write> outColors: array<u32>;
 
 @compute @workgroup_size(16, 16)
@@ -184,7 +184,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let y = gid.y;
   if (x >= sp.width || y >= sp.height) { return; }
   let uv = vec2<f32>((f32(x) + 0.5) / f32(sp.width), (f32(y) + 0.5) / f32(sp.height));
-  let c = textureSampleBaseClampToEdge(extTex, samp, uv);
+  let c = textureSampleLevel(videoTex, samp, uv, 0.0);
   let r = u32(clamp(c.r * 255.0 + 0.5, 0.0, 255.0));
   let g = u32(clamp(c.g * 255.0 + 0.5, 0.0, 255.0));
   let b = u32(clamp(c.b * 255.0 + 0.5, 0.0, 255.0));
@@ -243,10 +243,10 @@ export async function getWebGPUEngine() {
         },
       });
 
-      const sampleExtPipeline = device.createComputePipeline({
+      const sampleTex2dPipeline = device.createComputePipeline({
         layout: 'auto',
         compute: {
-          module: device.createShaderModule({ code: SAMPLE_EXTERNAL_VIDEO_WGSL }),
+          module: device.createShaderModule({ code: SAMPLE_VIDEO_TEX2D_WGSL }),
           entryPoint: 'main',
         },
       });
@@ -264,7 +264,7 @@ export async function getWebGPUEngine() {
         swapPipeline,
         prevPipeline,
         invertPipeline,
-        sampleExtPipeline,
+        sampleTex2dPipeline,
         linearSampler,
       };
       return gpuSingleton;
@@ -800,7 +800,7 @@ export async function solveVideoFromElementWebGPU({
   isCancelled,
 }) {
   const gpu = await getWebGPUEngine();
-  if (!gpu || typeof gpu.device.importExternalTexture !== 'function') return null;
+  if (!gpu || typeof gpu.device.queue.copyExternalImageToTexture !== 'function') return null;
 
   const {
     device,
@@ -808,9 +808,12 @@ export async function solveVideoFromElementWebGPU({
     swapPipeline,
     prevPipeline,
     invertPipeline,
-    sampleExtPipeline,
+    sampleTex2dPipeline,
     linearSampler,
   } = gpu;
+
+  const vidW = video.videoWidth || width;
+  const vidH = video.videoHeight || height;
 
   const count = width * height;
   const maxDur = Math.max(0.2, (video.duration || durationSec) - startSec);
@@ -826,6 +829,15 @@ export async function solveVideoFromElementWebGPU({
     if (data) device.queue.writeBuffer(buf, 0, data);
     return buf;
   };
+
+  // Single reusable GPU video texture sized to the exact visible video dimensions!
+  // Zero per-frame bind group churn AND 100% immune to importExternalTexture UV cropping quirks!
+  const videoTex = device.createTexture({
+    size: [vidW, vidH, 1],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const videoTexView = videoTex.createView();
 
   const initPerm = new Uint32Array(count);
   const initPrev = new Uint32Array(count);
@@ -851,6 +863,27 @@ export async function solveVideoFromElementWebGPU({
 
   const sampleUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(sampleUniform, 0, new Uint32Array([width, height, 0, 0]));
+
+  // Pre-created sample bind groups (ZERO per-frame bind group allocations!)
+  const sampleToSrcBG = device.createBindGroup({
+    layout: sampleTex2dPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: sampleUniform } },
+      { binding: 1, resource: linearSampler },
+      { binding: 2, resource: videoTexView },
+      { binding: 3, resource: { buffer: srcBuf } },
+    ],
+  });
+
+  const sampleToDstBG = device.createBindGroup({
+    layout: sampleTex2dPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: sampleUniform } },
+      { binding: 1, resource: linearSampler },
+      { binding: 2, resource: videoTexView },
+      { binding: 3, resource: { buffer: dstBuf } },
+    ],
+  });
 
   const proxK = proximityWeight <= 0.001
     ? 0
@@ -907,6 +940,7 @@ export async function solveVideoFromElementWebGPU({
   const wg1d = Math.ceil(count / 256);
 
   const cleanup = () => {
+    videoTex.destroy();
     srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
     permBuf.destroy(); invBuf.destroy();
     readBufs[0].destroy(); readBufs[1].destroy();
@@ -953,24 +987,19 @@ export async function solveVideoFromElementWebGPU({
         onCapturePip(video, outIdx, f === 0);
       }
 
-      // Zero-copy GPU import of the current decoded video frame!
-      const extTex = device.importExternalTexture({ source: video });
+      // GPU-to-GPU copy of the exact visible video frame into videoTex (respects rotation & visibleRect!)
+      device.queue.copyExternalImageToTexture(
+        { source: video },
+        { texture: videoTex },
+        [vidW, vidH]
+      );
 
       // If no custom palette & f === 0: sample Frame 0 directly into srcBuf on GPU and read back ONCE for WebGL2 colors
       if (!hasCustomPalette && f === 0) {
-        const sampleBG = device.createBindGroup({
-          layout: sampleExtPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: { buffer: sampleUniform } },
-            { binding: 1, resource: linearSampler },
-            { binding: 2, resource: extTex },
-            { binding: 3, resource: { buffer: srcBuf } },
-          ],
-        });
         const enc = device.createCommandEncoder();
         const pass = enc.beginComputePass();
-        pass.setPipeline(sampleExtPipeline);
-        pass.setBindGroup(0, sampleBG);
+        pass.setPipeline(sampleTex2dPipeline);
+        pass.setBindGroup(0, sampleToSrcBG);
         pass.dispatchWorkgroups(wgX, wgY);
         pass.end();
         enc.copyBufferToBuffer(srcBuf, 0, readBufs[0], 0, byteLen);
@@ -985,17 +1014,6 @@ export async function solveVideoFromElementWebGPU({
         continue;
       }
 
-      // Sample video frame `f` directly into `dstBuf` on GPU AND solve immediately in ONE command encoder!
-      const sampleBG = device.createBindGroup({
-        layout: sampleExtPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: sampleUniform } },
-          { binding: 1, resource: linearSampler },
-          { binding: 2, resource: extTex },
-          { binding: 3, resource: { buffer: dstBuf } },
-        ],
-      });
-
       const isFirstCustom = hasCustomPalette && f === 0;
       const sched = isFirstCustom ? firstCustomSchedule : normalSchedule;
       if (isFirstCustom) {
@@ -1008,9 +1026,9 @@ export async function solveVideoFromElementWebGPU({
       const enc = device.createCommandEncoder();
       const pass = enc.beginComputePass();
 
-      // 1. Zero-copy GPU video downsample into dstBuf
-      pass.setPipeline(sampleExtPipeline);
-      pass.setBindGroup(0, sampleBG);
+      // 1. GPU bilinear downsample into dstBuf
+      pass.setPipeline(sampleTex2dPipeline);
+      pass.setBindGroup(0, sampleToDstBG);
       pass.dispatchWorkgroups(wgX, wgY);
 
       // 2. Update prevPos on GPU

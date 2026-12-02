@@ -1814,6 +1814,7 @@ export class MorphRenderer {
 
   _drawWebGL(progress, uploadColors) {
     const gl = this.gl;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
 
     // Upload dynamic buffers once
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glPosBuf);
