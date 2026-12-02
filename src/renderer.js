@@ -540,10 +540,18 @@ export class MorphRenderer {
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const desiredW = Math.min(1536, Math.max(this.gridW || 256, Math.round(cssWidth * dpr)));
-    const desiredH = Math.min(1536, Math.max(this.gridH || 256, Math.round(cssHeight * dpr)));
-    const pxW = Math.max(128, desiredW);
-    const pxH = Math.max(128, desiredH);
+    let pxW, pxH;
+    if (this.gridW > 0 && this.gridH > 0) {
+      // Scale (gridW, gridH) uniformly so backing store ALWAYS matches exact grid aspect ratio!
+      const targetScale = Math.max(1, (cssWidth * dpr) / this.gridW, (cssHeight * dpr) / this.gridH);
+      const maxScale = 1536 / Math.max(this.gridW, this.gridH);
+      const scale = Math.min(maxScale, targetScale);
+      pxW = Math.max(64, Math.round(this.gridW * scale));
+      pxH = Math.max(64, Math.round(this.gridH * scale));
+    } else {
+      pxW = Math.max(128, Math.min(1536, Math.round(cssWidth * dpr)));
+      pxH = Math.max(128, Math.min(1536, Math.round(cssHeight * dpr)));
+    }
     if (this.canvas.width !== pxW || this.canvas.height !== pxH) {
       this.canvas.width = pxW;
       this.canvas.height = pxH;

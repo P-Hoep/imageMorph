@@ -179,6 +179,32 @@ pipGridCanvas.width = pipW;
 pipGridCanvas.height = pipH;
 const pipGridCtx = pipGridCanvas.getContext('2d', { willReadFrequently: true });
 
+function fitCanvasFrameToAspect() {
+  const w = state.gridW || 128;
+  const h = state.gridH || 128;
+  const aspect = w / h;
+
+  const stageEl = canvasFrame.parentElement;
+  const availW = Math.min(720, Math.max(280, (stageEl ? stageEl.clientWidth : 680) - 4));
+  const availH = Math.min(680, Math.max(260, Math.round(window.innerHeight * 0.68)));
+
+  // Exact aspect-preserving fit inside (availW x availH)
+  let boxW = availW;
+  let boxH = boxW / aspect;
+  if (boxH > availH) {
+    boxH = availH;
+    boxW = boxH * aspect;
+  }
+
+  canvasFrame.style.aspectRatio = `${w} / ${h}`;
+  canvasFrame.style.width = `${Math.round(boxW)}px`;
+  canvasFrame.style.height = `${Math.round(boxH)}px`;
+  canvasFrame.style.maxWidth = 'none';
+
+  renderer.resize(boxW, boxH);
+  renderCurrentPlayhead();
+}
+
 function computeGridDims() {
   const aspect = Math.max(0.25, Math.min(4.0, (state.videoWidth || 512) / (state.videoHeight || 512)));
   let w, h;
@@ -196,15 +222,6 @@ function computeGridDims() {
   state.gridH = h;
   resolutionBadge.textContent = `${w} × ${h}`;
 
-  // Update stage & PiP aspect ratio to match the uploaded video exactly!
-  canvasFrame.style.aspectRatio = `${w} / ${h}`;
-  if (aspect < 0.95) {
-    // Tall portrait video: constrain width cleanly so it fits comfortably in viewport
-    canvasFrame.style.maxWidth = `${Math.round(Math.min(680, 620 * aspect))}px`;
-  } else {
-    canvasFrame.style.maxWidth = '680px';
-  }
-
   pipW = aspect >= 1 ? PIP_MAX : Math.max(32, Math.round(PIP_MAX * aspect));
   pipH = aspect >= 1 ? Math.max(32, Math.round(PIP_MAX / aspect)) : PIP_MAX;
   pipGridCanvas.width = pipW;
@@ -214,7 +231,7 @@ function computeGridDims() {
   pipFrame.style.width = `${Math.round(pipW * 1.45)}px`;
   pipFrame.style.height = `${Math.round(pipH * 1.45)}px`;
 
-  syncCanvasSize();
+  fitCanvasFrameToAspect();
 }
 
 function drawOriginalPiP(frameIdx) {
@@ -1245,11 +1262,7 @@ btnRecordVideo.addEventListener('click', () => {
 
 // Responsive rectangular canvas sizing
 function syncCanvasSize() {
-  const rect = canvasFrame.getBoundingClientRect();
-  if (rect.width > 0 && rect.height > 0) {
-    renderer.resize(rect.width, rect.height);
-    renderCurrentPlayhead();
-  }
+  fitCanvasFrameToAspect();
 }
 window.addEventListener('resize', syncCanvasSize);
 
