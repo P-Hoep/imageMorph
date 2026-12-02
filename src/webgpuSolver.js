@@ -166,6 +166,32 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+// Zero-copy GPU video frame sampler: imports decoded HTMLVideoElement directly via
+// texture_external and bilinearly downsamples into packed RGBA8 storage buffer in VRAM!
+const SAMPLE_EXTERNAL_VIDEO_WGSL = /* wgsl */ `
+struct SampleParams {
+  width: u32,
+  height: u32,
+};
+@group(0) @binding(0) var<uniform> sp: SampleParams;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var extTex: texture_external;
+@group(0) @binding(3) var<storage, read_write> outColors: array<u32>;
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= sp.width || y >= sp.height) { return; }
+  let uv = vec2<f32>((f32(x) + 0.5) / f32(sp.width), (f32(y) + 0.5) / f32(sp.height));
+  let c = textureSampleBaseClampToEdge(extTex, samp, uv);
+  let r = u32(clamp(c.r * 255.0 + 0.5, 0.0, 255.0));
+  let g = u32(clamp(c.g * 255.0 + 0.5, 0.0, 255.0));
+  let b = u32(clamp(c.b * 255.0 + 0.5, 0.0, 255.0));
+  outColors[y * sp.width + x] = r | (g << 8u) | (b << 16u) | (255u << 24u);
+}
+`;
+
 let gpuSingleton = null;
 let gpuInitPromise = null;
 
@@ -217,7 +243,30 @@ export async function getWebGPUEngine() {
         },
       });
 
-      gpuSingleton = { device, swapBGL, swapPipeline, prevPipeline, invertPipeline };
+      const sampleExtPipeline = device.createComputePipeline({
+        layout: 'auto',
+        compute: {
+          module: device.createShaderModule({ code: SAMPLE_EXTERNAL_VIDEO_WGSL }),
+          entryPoint: 'main',
+        },
+      });
+
+      const linearSampler = device.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+
+      gpuSingleton = {
+        device,
+        swapBGL,
+        swapPipeline,
+        prevPipeline,
+        invertPipeline,
+        sampleExtPipeline,
+        linearSampler,
+      };
       return gpuSingleton;
     } catch (err) {
       console.warn('WebGPU unavailable, falling back to CPU workers:', err);
@@ -721,4 +770,286 @@ export async function solveVideoWebGPU({
     elapsedMs: Math.round(performance.now() - t0),
     engine: 'webgpu',
   };
+}
+
+/**
+ * Zero-Copy Streaming WebGPU Video Extraction + Chained Pixel-Shift Solver!
+ *
+ * Imports each decoded HTMLVideoElement frame directly into GPU VRAM via
+ * `device.importExternalTexture({ source: video })`, downsamples it in a
+ * compute shader straight into `srcBuf`/`dstBuf` without ANY Canvas2D
+ * `getImageData` round-trips, and immediately runs the chained swaps in the
+ * exact same command buffer!
+ */
+export async function solveVideoFromElementWebGPU({
+  video,
+  width,
+  height,
+  fps,
+  startSec,
+  durationSec,
+  paletteRgba = null,
+  includePaletteIntro = false,
+  proximityWeight = 0.28,
+  quality = 'balanced',
+  seekVideoFn,
+  onFrame0Ready,
+  onCapturePip,
+  onFrame,
+  isCancelled,
+}) {
+  const gpu = await getWebGPUEngine();
+  if (!gpu || typeof gpu.device.importExternalTexture !== 'function') return null;
+
+  const {
+    device,
+    swapBGL,
+    swapPipeline,
+    prevPipeline,
+    invertPipeline,
+    sampleExtPipeline,
+    linearSampler,
+  } = gpu;
+
+  const count = width * height;
+  const maxDur = Math.max(0.2, (video.duration || durationSec) - startSec);
+  const actualDur = Math.min(durationSec, maxDur);
+  const videoFrameCount = Math.max(2, Math.round(actualDur * fps) + 1);
+  const hasCustomPalette = !!paletteRgba;
+  const totalOutFrames = hasCustomPalette && includePaletteIntro ? videoFrameCount + 1 : videoFrameCount;
+  const t0 = performance.now();
+
+  const byteLen = count * 4;
+  const mkBuf = (data, usage) => {
+    const buf = device.createBuffer({ size: byteLen, usage: usage | GPUBufferUsage.COPY_DST });
+    if (data) device.queue.writeBuffer(buf, 0, data);
+    return buf;
+  };
+
+  const initPerm = new Uint32Array(count);
+  const initPrev = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    initPerm[i] = i;
+    initPrev[i] = (((i / width) | 0) << 16) | (i % width);
+  }
+
+  const srcBuf = mkBuf(hasCustomPalette ? packRgbaToU32(paletteRgba) : null, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+  const dstBuf = mkBuf(null, GPUBufferUsage.STORAGE);
+  const lockBuf = mkBuf(new Uint32Array(count), GPUBufferUsage.STORAGE);
+  const prevBuf = mkBuf(initPrev, GPUBufferUsage.STORAGE);
+  const permBuf = mkBuf(initPerm, GPUBufferUsage.STORAGE);
+  const invBuf = mkBuf(null, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+
+  const readBufs = [
+    device.createBuffer({ size: byteLen, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    device.createBuffer({ size: byteLen, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+  ];
+
+  const simpleUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(simpleUniform, 0, new Uint32Array([width, count, 0, 0]));
+
+  const sampleUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(sampleUniform, 0, new Uint32Array([width, height, 0, 0]));
+
+  const proxK = proximityWeight <= 0.001
+    ? 0
+    : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * count);
+
+  const normalRounds = quality === 'fast' ? 1 : quality === 'high' ? 4 : 2;
+  const normalSchedule = buildStrideSchedule(width, height, normalRounds, Math.max(0.18, 0.42 - proximityWeight * 0.16));
+  const firstCustomSchedule = buildStrideSchedule(width, height, Math.max(4, normalRounds * 2), 0.5);
+
+  const UNIFORM_STRIDE = 256;
+  const maxPasses = Math.max(normalSchedule.length, firstCustomSchedule.length);
+  const uniformBuf = device.createBuffer({
+    size: maxPasses * UNIFORM_STRIDE,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+
+  const normalUniformBytes = packUniformBatch(normalSchedule, 0, normalSchedule.length, width, height, proxK, 0, UNIFORM_STRIDE);
+  const firstCustomUniformBytes = hasCustomPalette
+    ? packUniformBatch(firstCustomSchedule, 0, firstCustomSchedule.length, width, height, proxK * 0.35, 0, UNIFORM_STRIDE)
+    : null;
+
+  const swapBG = device.createBindGroup({
+    layout: swapBGL,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 48 } },
+      { binding: 1, resource: { buffer: srcBuf } },
+      { binding: 2, resource: { buffer: dstBuf } },
+      { binding: 3, resource: { buffer: lockBuf } },
+      { binding: 4, resource: { buffer: prevBuf } },
+      { binding: 5, resource: { buffer: permBuf } },
+    ],
+  });
+
+  const prevBG = device.createBindGroup({
+    layout: prevPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: simpleUniform } },
+      { binding: 1, resource: { buffer: permBuf } },
+      { binding: 2, resource: { buffer: prevBuf } },
+    ],
+  });
+
+  const invertBG = device.createBindGroup({
+    layout: invertPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: simpleUniform } },
+      { binding: 1, resource: { buffer: permBuf } },
+      { binding: 2, resource: { buffer: invBuf } },
+    ],
+  });
+
+  const wgX = Math.ceil(width / 16);
+  const wgY = Math.ceil(height / 16);
+  const wg1d = Math.ceil(count / 256);
+
+  const cleanup = () => {
+    srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();
+    permBuf.destroy(); invBuf.destroy();
+    readBufs[0].destroy(); readBufs[1].destroy();
+    uniformBuf.destroy(); simpleUniform.destroy(); sampleUniform.destroy();
+  };
+
+  if (!hasCustomPalette) {
+    device.queue.writeBuffer(uniformBuf, 0, normalUniformBytes);
+  } else {
+    // Custom palette is already ready as the conserved pixel pool!
+    if (onFrame0Ready) onFrame0Ready(paletteRgba, totalOutFrames);
+    if (includePaletteIntro) {
+      onFrame(0, totalOutFrames, new Int32Array(initPerm), 0);
+    }
+  }
+
+  let pending = null;
+  const flushPending = async () => {
+    if (!pending) return;
+    const { bufIdx, outIdx } = pending;
+    pending = null;
+    const rb = readBufs[bufIdx];
+    await rb.mapAsync(GPUMapMode.READ);
+    const s2t = new Int32Array(rb.getMappedRange()).slice();
+    rb.unmap();
+    onFrame(outIdx, totalOutFrames, s2t, 0);
+  };
+
+  try {
+    for (let f = 0; f < videoFrameCount; f++) {
+      if (isCancelled && isCancelled()) {
+        if (pending) {
+          try { await readBufs[pending.bufIdx].mapAsync(GPUMapMode.READ); readBufs[pending.bufIdx].unmap(); } catch {}
+        }
+        cleanup();
+        return null;
+      }
+
+      const t = Math.min((video.duration || actualDur) - 0.01, startSec + (f / fps));
+      await seekVideoFn(video, t);
+
+      if (onCapturePip) {
+        const outIdx = hasCustomPalette && includePaletteIntro ? f + 1 : f;
+        onCapturePip(video, outIdx, f === 0);
+      }
+
+      // Zero-copy GPU import of the current decoded video frame!
+      const extTex = device.importExternalTexture({ source: video });
+
+      // If no custom palette & f === 0: sample Frame 0 directly into srcBuf on GPU and read back ONCE for WebGL2 colors
+      if (!hasCustomPalette && f === 0) {
+        const sampleBG = device.createBindGroup({
+          layout: sampleExtPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: sampleUniform } },
+            { binding: 1, resource: linearSampler },
+            { binding: 2, resource: extTex },
+            { binding: 3, resource: { buffer: srcBuf } },
+          ],
+        });
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginComputePass();
+        pass.setPipeline(sampleExtPipeline);
+        pass.setBindGroup(0, sampleBG);
+        pass.dispatchWorkgroups(wgX, wgY);
+        pass.end();
+        enc.copyBufferToBuffer(srcBuf, 0, readBufs[0], 0, byteLen);
+        device.queue.submit([enc.finish()]);
+
+        await readBufs[0].mapAsync(GPUMapMode.READ);
+        const frame0Rgba = new Uint8ClampedArray(readBufs[0].getMappedRange().slice(0));
+        readBufs[0].unmap();
+
+        if (onFrame0Ready) onFrame0Ready(frame0Rgba, totalOutFrames);
+        onFrame(0, totalOutFrames, new Int32Array(initPerm), 0);
+        continue;
+      }
+
+      // Sample video frame `f` directly into `dstBuf` on GPU AND solve immediately in ONE command encoder!
+      const sampleBG = device.createBindGroup({
+        layout: sampleExtPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: sampleUniform } },
+          { binding: 1, resource: linearSampler },
+          { binding: 2, resource: extTex },
+          { binding: 3, resource: { buffer: dstBuf } },
+        ],
+      });
+
+      const isFirstCustom = hasCustomPalette && f === 0;
+      const sched = isFirstCustom ? firstCustomSchedule : normalSchedule;
+      if (isFirstCustom) {
+        device.queue.writeBuffer(uniformBuf, 0, firstCustomUniformBytes);
+      } else if (hasCustomPalette && f === 1) {
+        device.queue.writeBuffer(uniformBuf, 0, normalUniformBytes);
+      }
+
+      const bufIdx = f & 1;
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+
+      // 1. Zero-copy GPU video downsample into dstBuf
+      pass.setPipeline(sampleExtPipeline);
+      pass.setBindGroup(0, sampleBG);
+      pass.dispatchWorkgroups(wgX, wgY);
+
+      // 2. Update prevPos on GPU
+      pass.setPipeline(prevPipeline);
+      pass.setBindGroup(0, prevBG);
+      pass.dispatchWorkgroups(wg1d);
+
+      // 3. Disjoint strided pairwise swaps on GPU
+      pass.setPipeline(swapPipeline);
+      for (let i = 0; i < sched.length; i++) {
+        pass.setBindGroup(0, swapBG, [i * UNIFORM_STRIDE]);
+        pass.dispatchWorkgroups(wgX, wgY);
+      }
+
+      // 4. Invert permutation on GPU
+      pass.setPipeline(invertPipeline);
+      pass.setBindGroup(0, invertBG);
+      pass.dispatchWorkgroups(wg1d);
+      pass.end();
+
+      enc.copyBufferToBuffer(invBuf, 0, readBufs[bufIdx], 0, byteLen);
+      device.queue.submit([enc.finish()]);
+
+      await flushPending();
+
+      const outIdx = hasCustomPalette && includePaletteIntro ? f + 1 : f;
+      pending = { bufIdx, outIdx };
+    }
+
+    await flushPending();
+    cleanup();
+
+    return {
+      totalFrames: totalOutFrames,
+      elapsedMs: Math.round(performance.now() - t0),
+      engine: 'webgpu-zero-copy',
+    };
+  } catch (err) {
+    console.warn('WebGPU importExternalTexture path failed, falling back:', err);
+    cleanup();
+    return null;
+  }
 }

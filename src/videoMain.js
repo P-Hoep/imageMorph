@@ -1,7 +1,7 @@
 import { MorphRenderer } from './renderer.js';
 import { PRESETS, getPresetCanvas } from './presets.js';
 import { loadImageFromFile, sampleImageToRect, renderThumbnailDataUrl } from './imageUtils.js';
-import { solveVideoWebGPU } from './webgpuSolver.js';
+import { solveVideoWebGPU, solveVideoFromElementWebGPU } from './webgpuSolver.js';
 
 const INTERP_STYLES = [
   {
@@ -444,6 +444,88 @@ async function processVideo() {
   solvePct.textContent = '2%';
 
   const { gridW, gridH } = state;
+
+  // FAST PATH for uploaded videos: Zero-Copy WebGPU `importExternalTexture` streaming!
+  // Decoded video frames stay on the GPU -> WGSL downsample -> WGSL swaps -> WGSL invert!
+  if (state.sourceMode === 'file') {
+    let customPaletteRgba = null;
+    if (state.paletteImage) {
+      customPaletteRgba = sampleImageToRect(state.paletteImage, gridW, gridH, state.cropMode);
+    }
+
+    const pipThumbs = [];
+    if (customPaletteRgba && state.includePaletteIntro) {
+      pipThumbs[0] = sampleImageToRect(state.paletteImage, pipW, pipH, state.cropMode);
+    }
+
+    const gpuStreamRes = await solveVideoFromElementWebGPU({
+      video: hiddenVideo,
+      width: gridW,
+      height: gridH,
+      fps: state.fps,
+      startSec: state.startSec,
+      durationSec: state.durationSec,
+      paletteRgba: customPaletteRgba,
+      includePaletteIntro: state.includePaletteIntro,
+      proximityWeight: state.proximityWeight,
+      quality: state.quality,
+      seekVideoFn: seekVideo,
+      isCancelled: () => currentJob !== state.jobId,
+      onFrame0Ready: (conservedRgba, totalOutFrames) => {
+        if (currentJob !== state.jobId) return;
+        state.frame0Rgba = new Uint8ClampedArray(conservedRgba);
+        state.pipThumbs = pipThumbs;
+        state.perms = new Array(totalOutFrames);
+        state.totalFrames = totalOutFrames;
+        renderer.initVideoSource(gridW, gridH, state.frame0Rgba);
+      },
+      onCapturePip: (videoEl, outIdx, isFirst) => {
+        if (currentJob !== state.jobId) return;
+        if (isFirst) {
+          const tCtx = videoThumbCanvas.getContext('2d');
+          tCtx.fillStyle = '#090b13';
+          tCtx.fillRect(0, 0, videoThumbCanvas.width, videoThumbCanvas.height);
+          const scale = Math.min(videoThumbCanvas.width / gridW, videoThumbCanvas.height / gridH);
+          const dw = gridW * scale, dh = gridH * scale;
+          tCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth || gridW, videoEl.videoHeight || gridH,
+            (videoThumbCanvas.width - dw) * 0.5, (videoThumbCanvas.height - dh) * 0.5, dw, dh);
+        }
+        if (pipToggle.checked) {
+          pipGridCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth || gridW, videoEl.videoHeight || gridH, 0, 0, pipW, pipH);
+          pipThumbs[outIdx] = pipGridCtx.getImageData(0, 0, pipW, pipH).data;
+        }
+      },
+      onFrame: (frameIndex, totalFrames, sourceToTarget) => {
+        if (currentJob !== state.jobId) return;
+        state.perms[frameIndex] = sourceToTarget;
+        renderer.renderVideoInterpolated(sourceToTarget, sourceToTarget, 0, state.interpStyle);
+        drawOriginalPiP(frameIndex);
+
+        const pct = Math.round(((frameIndex + 1) / totalFrames) * 100);
+        solveStage.textContent = `⚡ WebGPU streaming frame ${frameIndex + 1} / ${totalFrames}…`;
+        solveProgressFill.style.width = `${pct}%`;
+        solvePct.textContent = `${pct}%`;
+      },
+    });
+
+    if (gpuStreamRes) {
+      if (currentJob !== state.jobId) return;
+      state.isSolving = false;
+      solveOverlay.hidden = true;
+      statEngine.textContent = '⚡ WebGPU Zero-Copy';
+      statEngine.classList.add('gpu');
+      statPixels.textContent = `${(gridW * gridH).toLocaleString()} px`;
+      statFrames.textContent = `${state.totalFrames} frames @ ${state.fps} fps`;
+      statTime.textContent = `${(gpuStreamRes.elapsedMs / 1000).toFixed(1)}s`;
+      statError.textContent = 'GPU Stream';
+      state.playhead = 0;
+      state.direction = 1;
+      setPlaying(true);
+      syncTimelineUI();
+      return;
+    }
+    if (currentJob !== state.jobId) return;
+  }
 
   const { frames, pipThumbs } = await extractVideoFrames(
     gridW,
