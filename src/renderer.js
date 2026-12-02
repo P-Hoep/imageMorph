@@ -1978,15 +1978,33 @@ export class MorphRenderer {
     this.colBuf = new Float32Array(count * 3);
     this.scaleBuf = new Float32Array(count);
 
+    // Stateful momentum & liquid inertia buffers for video interpolation
+    this.vidX = new Float32Array(count);
+    this.vidY = new Float32Array(count);
+    this.vidVx = new Float32Array(count);
+    this.vidVy = new Float32Array(count);
+    this.vidTime = 0;
+
+    // Spatial repulsion grid for video bio-swarm
+    this.physGridSize = 40;
+    const gTotal = this.physGridSize * this.physGridSize;
+    this.physGridCount = new Int32Array(gTotal);
+    this.physGridSumX = new Float32Array(gTotal);
+    this.physGridSumY = new Float32Array(gTotal);
+
     const invW = 1 / gridW;
     const invH = 1 / gridH;
     let rng = 135792468;
     for (let s = 0; s < count; s++) {
       const gx = s % gridW;
       const gy = (s / gridW) | 0;
+      const px0 = (gx + 0.5) * invW;
+      const py0 = (gy + 0.5) * invH;
       const i2 = s << 1;
-      this.posBuf[i2] = (gx + 0.5) * invW;
-      this.posBuf[i2 + 1] = (gy + 0.5) * invH;
+      this.posBuf[i2] = px0;
+      this.posBuf[i2 + 1] = py0;
+      this.vidX[s] = px0;
+      this.vidY[s] = py0;
       this.scaleBuf[s] = 1.0;
 
       const so = s << 2;
@@ -2007,8 +2025,9 @@ export class MorphRenderer {
   /**
    * Renders a smooth sub-frame interpolation between two rectangular keyframe permutations
    * `permA` and `permB` (both Int32Array mapping sourceIdx -> targetSlot) at `frac` in [0, 1].
+   * Supports both stateless analytical styles and stateful liquid/inertia/laggy physics!
    */
-  renderVideoInterpolated(permA, permB, frac, style = 'smooth') {
+  renderVideoInterpolated(permA, permB, frac, style = 'smooth', dtSec = 1 / 60) {
     if (!this.count || !permA || !permB) return;
     const gridW = this.gridW || this.size;
     const gridH = this.gridH || this.size;
@@ -2017,64 +2036,222 @@ export class MorphRenderer {
     const pos = this.posBuf;
     const scl = this.scaleBuf;
     const seeds = this.seeds;
+    const vx = this.vidX;
+    const vy = this.vidY;
+    const vvx = this.vidVx;
+    const vvy = this.vidVy;
+
+    const dt = Math.min(0.04, Math.max(0.004, dtSec));
+    this.vidTime += dt;
+    const tClock = this.vidTime;
 
     const f = clamp01(frac);
     const u = style === 'linear' ? f : easeInOutCubic(f);
     const env = Math.sin(Math.PI * f);
 
-    for (let s = 0; s < this.count; s++) {
-      const a = permA[s];
-      const b = permB[s];
-      const ax = ((a % gridW) + 0.5) * invW;
-      const ay = (((a / gridW) | 0) + 0.5) * invH;
-
-      const i2 = s << 1;
-      if (a === b || f <= 0.0001) {
-        pos[i2] = ax;
-        pos[i2 + 1] = ay;
-        scl[s] = 1.0;
-        continue;
+    // Stateful Swarm repulsion grid pre-pass
+    if (style === 'swarm') {
+      const G = this.physGridSize;
+      const gCount = this.physGridCount;
+      const gSumX = this.physGridSumX;
+      const gSumY = this.physGridSumY;
+      gCount.fill(0);
+      gSumX.fill(0);
+      gSumY.fill(0);
+      for (let s = 0; s < this.count; s++) {
+        let gx = (vx[s] * G) | 0;
+        let gy = (vy[s] * G) | 0;
+        if (gx < 0) gx = 0; else if (gx >= G) gx = G - 1;
+        if (gy < 0) gy = 0; else if (gy >= G) gy = G - 1;
+        const cell = gy * G + gx;
+        gCount[cell]++;
+        gSumX[cell] += vx[s];
+        gSumY[cell] += vy[s];
       }
 
-      const bx = ((b % gridW) + 0.5) * invW;
-      const by = (((b / gridW) | 0) + 0.5) * invH;
-      const dx = bx - ax;
-      const dy = by - ay;
-      let x = ax + dx * u;
-      let y = ay + dy * u;
+      const avgPerCell = this.count / (G * G);
+      const damp = Math.pow(0.04, dt);
+      for (let s = 0; s < this.count; s++) {
+        const a = permA[s], b = permB[s];
+        const goalX = ((a % gridW) + 0.5) * invW + (((b % gridW) - (a % gridW)) * invW) * u;
+        const goalY = (((a / gridW) | 0) + 0.5) * invH + ((((b / gridW) | 0) - ((a / gridW) | 0)) * invH) * u;
 
-      if (style === 'arc') {
-        const bend = (seeds[s] - 0.5) * 0.45 * env;
-        x = clamp01(x - dy * bend);
-        y = clamp01(y + dx * bend);
-      } else if (style === 'fluid') {
-        const travel = Math.hypot(dx, dy);
-        const angle = (Math.sin(x * 10.0 + f * 3.0) + Math.cos(y * 10.0 - f * 2.5)) * Math.PI;
-        const amp = Math.min(0.035, travel * 0.32) * env;
-        x = clamp01(x + Math.cos(angle) * amp);
-        y = clamp01(y + Math.sin(angle) * amp);
-      } else if (style === 'depth3d') {
-        const travel = Math.hypot(dx, dy);
-        const z = env * (0.06 + travel * 0.35);
-        const persp = 1 / Math.max(0.45, 1 - z * 0.6);
-        x = 0.5 + (x - 0.5) * persp;
-        y = 0.5 + (y - 0.5) * persp;
-        scl[s] = 1.0 + (persp - 1.0) * 0.75;
+        let ax = (goalX - vx[s]) * 28.0;
+        let ay = (goalY - vy[s]) * 28.0;
+
+        let gx = (vx[s] * G) | 0;
+        let gy = (vy[s] * G) | 0;
+        if (gx < 0) gx = 0; else if (gx >= G) gx = G - 1;
+        if (gy < 0) gy = 0; else if (gy >= G) gy = G - 1;
+        const cell = gy * G + gx;
+        const c = gCount[cell];
+        if (c > avgPerCell * 1.05) {
+          const dx = vx[s] - gSumX[cell] / c;
+          const dy = vy[s] - gSumY[cell] / c;
+          const d = Math.hypot(dx, dy) + 0.004;
+          const p = Math.min(2.8, c / avgPerCell - 0.9) * 0.65;
+          ax += ((dx / d) * 0.85 - (dy / d) * 0.45) * p;
+          ay += ((dy / d) * 0.85 + (dx / d) * 0.45) * p;
+        }
+
+        vvx[s] = (vvx[s] + ax * dt) * damp;
+        vvy[s] = (vvy[s] + ay * dt) * damp;
+        vx[s] = clamp01(vx[s] + vvx[s] * dt);
+        vy[s] = clamp01(vy[s] + vvy[s] * dt);
+
+        const i2 = s << 1;
+        pos[i2] = vx[s];
+        pos[i2 + 1] = vy[s];
+        scl[s] = 1.0 + Math.min(0.3, Math.hypot(vvx[s], vvy[s]) * 0.5);
+      }
+    } else if (style === 'syrup' || style === 'liquid' || style === 'jelly' || style === 'drip') {
+      const isSyrup = style === 'syrup';
+      const isLiquid = style === 'liquid';
+      const isJelly = style === 'jelly';
+      const isDrip = style === 'drip';
+
+      const damp = isJelly ? Math.pow(0.18, dt) : isLiquid ? Math.pow(0.05, dt) : Math.pow(0.02, dt);
+
+      for (let s = 0; s < this.count; s++) {
+        const a = permA[s], b = permB[s];
+        const ax0 = ((a % gridW) + 0.5) * invW;
+        const ay0 = (((a / gridW) | 0) + 0.5) * invH;
+        const bx0 = ((b % gridW) + 0.5) * invW;
+        const by0 = (((b / gridW) | 0) + 0.5) * invH;
+        const goalX = ax0 + (bx0 - ax0) * u;
+        const goalY = ay0 + (by0 - ay0) * u;
+
+        if (isSyrup) {
+          // Per-pixel variable viscous lag: thick syrupy trailing inertia
+          const follow = 1.0 - Math.exp(-(2.4 + seeds[s] * 5.8) * dt);
+          vx[s] += (goalX - vx[s]) * follow;
+          vy[s] += (goalY - vy[s]) * follow;
+          const lagDist = Math.hypot(goalX - vx[s], goalY - vy[s]);
+          scl[s] = 1.0 + Math.min(0.35, lagDist * 1.4);
+        } else if (isLiquid) {
+          // Liquid Mercury: momentum across keyframes + curl-noise fluid swirl
+          const dx = goalX - vx[s];
+          const dy = goalY - vy[s];
+          const dist = Math.hypot(dx, dy);
+          const angle = (Math.sin(vx[s] * 11.0 + tClock * 2.4) + Math.cos(vy[s] * 11.0 - tClock * 2.1)) * Math.PI;
+          const swirl = Math.min(0.9, dist * 7.5);
+          const fx = dx * 22.0 + Math.cos(angle) * swirl;
+          const fy = dy * 22.0 + Math.sin(angle) * swirl;
+          vvx[s] = (vvx[s] + fx * dt) * damp;
+          vvy[s] = (vvy[s] + fy * dt) * damp;
+          vx[s] = clamp01(vx[s] + vvx[s] * dt);
+          vy[s] = clamp01(vy[s] + vvy[s] * dt);
+          scl[s] = 1.0 + Math.min(0.28, Math.hypot(vvx[s], vvy[s]) * 0.45);
+        } else if (isJelly) {
+          // Wobbly Jelly: underdamped elastic spring overshoot across keyframes
+          const k = 32.0 + seeds[s] * 18.0;
+          vvx[s] = (vvx[s] + (goalX - vx[s]) * k * dt) * damp;
+          vvy[s] = (vvy[s] + (goalY - vy[s]) * k * dt) * damp;
+          vx[s] = clamp01(vx[s] + vvx[s] * dt);
+          vy[s] = clamp01(vy[s] + vvy[s] * dt);
+          scl[s] = 1.0 + Math.min(0.32, Math.hypot(vvx[s], vvy[s]) * 0.4);
+        } else if (isDrip) {
+          // Melting Paint Drip: displaced pixels sag downward under gravity before flowing home
+          const dx = goalX - vx[s];
+          const dy = goalY - vy[s];
+          const dist = Math.hypot(dx, dy);
+          const gravityPull = Math.min(0.75, dist * 5.5) * (0.5 + seeds[s]);
+          const follow = 1.0 - Math.exp(-(4.2 + seeds[s] * 4.0) * dt);
+          vx[s] = clamp01(vx[s] + dx * follow);
+          vy[s] = clamp01(vy[s] + dy * follow + gravityPull * dt * 0.45);
+          scl[s] = 1.0 + Math.min(0.35, dist * 1.5);
+        }
+
+        const i2 = s << 1;
+        pos[i2] = vx[s];
+        pos[i2 + 1] = vy[s];
+      }
+    } else {
+      // Stateless analytical styles (also sync vidX/vidY for seamless live style switching)
+      for (let s = 0; s < this.count; s++) {
+        const a = permA[s];
+        const b = permB[s];
+        const ax = ((a % gridW) + 0.5) * invW;
+        const ay = (((a / gridW) | 0) + 0.5) * invH;
+
+        const i2 = s << 1;
+        if (a === b || f <= 0.0001) {
+          pos[i2] = ax;
+          pos[i2 + 1] = ay;
+          vx[s] = ax; vy[s] = ay; vvx[s] = 0; vvy[s] = 0;
+          scl[s] = 1.0;
+          continue;
+        }
+
+        const bx = ((b % gridW) + 0.5) * invW;
+        const by = (((b / gridW) | 0) + 0.5) * invH;
+        const dx = bx - ax;
+        const dy = by - ay;
+        let x = ax + dx * u;
+        let y = ay + dy * u;
+        let sc = 1.0 + 0.12 * env;
+
+        if (style === 'arc') {
+          const bend = (seeds[s] - 0.5) * 0.45 * env;
+          x = clamp01(x - dy * bend);
+          y = clamp01(y + dx * bend);
+        } else if (style === 'fluid') {
+          const travel = Math.hypot(dx, dy);
+          const angle = (Math.sin(x * 10.0 + f * 3.0) + Math.cos(y * 10.0 - f * 2.5)) * Math.PI;
+          const amp = Math.min(0.035, travel * 0.32) * env;
+          x = clamp01(x + Math.cos(angle) * amp);
+          y = clamp01(y + Math.sin(angle) * amp);
+        } else if (style === 'ripple') {
+          // Staggered radial/diagonal pond ripple phase delay
+          const wave = Math.sin(Math.hypot(ax - 0.5, ay - 0.5) * 14.0 - tClock * 4.0) * 0.5 + 0.5;
+          const localU = easeInOutCubic(clamp01(f * 1.35 - wave * 0.35));
+          x = ax + dx * localU;
+          y = ay + dy * localU + Math.sin(wave * Math.PI) * 0.012 * env;
+          sc = 1.0 + 0.18 * env * wave;
+        } else if (style === 'vortex') {
+          // Rotational ink-in-water eddy swirl perpendicular to motion
+          const swirl = (seeds[s] < 0.5 ? 1 : -1) * 0.72 * env;
+          const travel = Math.hypot(dx, dy);
+          const ca = Math.cos(swirl * Math.min(1.5, travel * 6.0));
+          const sa = Math.sin(swirl * Math.min(1.5, travel * 6.0));
+          const mx = (ax + bx) * 0.5;
+          const my = (ay + by) * 0.5;
+          const rx = x - mx, ry = y - my;
+          x = clamp01(mx + rx * ca - ry * sa);
+          y = clamp01(my + rx * sa + ry * ca);
+          sc = 1.0 + 0.18 * env;
+        } else if (style === 'glitch') {
+          // Datamosh horizontal scanline bands that lag & snap
+          const band = Math.floor(ay * 18.0);
+          const bandHash = Math.sin(band * 73.1 + Math.floor(tClock * 4.0) * 19.7) * 0.5 + 0.5;
+          const lagU = bandHash > 0.62 ? easeInOutCubic(clamp01((f - 0.35) / 0.65)) : u;
+          const smearX = bandHash > 0.72 ? (bandHash - 0.72) * 0.22 * env : 0;
+          x = clamp01(ax + dx * lagU + smearX);
+          y = ay + dy * lagU;
+          sc = 1.0 + (bandHash > 0.72 ? 0.22 * env : 0);
+        } else if (style === 'depth3d') {
+          const travel = Math.hypot(dx, dy);
+          const z = env * (0.06 + travel * 0.35);
+          const persp = 1 / Math.max(0.45, 1 - z * 0.6);
+          x = 0.5 + (x - 0.5) * persp;
+          y = 0.5 + (y - 0.5) * persp;
+          sc = 1.0 + (persp - 1.0) * 0.75;
+        }
+
         pos[i2] = x;
         pos[i2 + 1] = y;
-        continue;
+        vx[s] = x; vy[s] = y; vvx[s] = 0; vvy[s] = 0;
+        scl[s] = sc;
       }
-
-      pos[i2] = x;
-      pos[i2 + 1] = y;
-      scl[s] = 1.0 + 0.12 * env;
     }
 
     if (this.gl) {
-      // Pass `f` so Voronoi JFA / trails activate smoothly between keyframes
       const prevMode = this.mode;
       this.mode = style === 'voronoi' ? 'voronoi' : 'direct';
-      this._drawWebGL(f > 0.002 && f < 0.998 ? f : (this.shape === 'voronoi' || style === 'voronoi' ? 0.5 : 0), false);
+      const activeProg = (style === 'syrup' || style === 'liquid' || style === 'jelly' || style === 'drip' || style === 'swarm')
+        ? 0.5
+        : (f > 0.002 && f < 0.998 ? f : (this.shape === 'voronoi' || style === 'voronoi' ? 0.5 : 0));
+      this._drawWebGL(activeProg, false);
       this.mode = prevMode;
     } else {
       this._drawCanvas2D(f);

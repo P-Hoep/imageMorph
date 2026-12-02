@@ -11,16 +11,64 @@ const INTERP_STYLES = [
     description: 'Silky cubic-eased pixel shifts between consecutive keyframes.',
   },
   {
-    id: 'fluid',
-    name: 'Fluid Curl Flow',
-    badge: 'Liquid',
-    description: 'Adds a gentle divergence-free curl swirl as pixels flow between frames.',
+    id: 'liquid',
+    name: 'Liquid Mercury',
+    badge: 'Liquidy',
+    description: 'Momentum-carrying spring physics + curl turbulence so motion splashes and swirls like liquid metal.',
+  },
+  {
+    id: 'syrup',
+    name: 'Viscous Syrup Lag',
+    badge: 'Laggy',
+    description: 'Variable per-pixel viscosity creates syrupy, dreamy trailing inertia across frames.',
+  },
+  {
+    id: 'drip',
+    name: 'Melting Paint Drip',
+    badge: 'Melting',
+    description: 'Moving pixels sag and drip downward under gravity like a melting oil painting in motion.',
+  },
+  {
+    id: 'jelly',
+    name: 'Wobbly Jelly Bounce',
+    badge: 'Elastic',
+    description: 'Underdamped elastic springs overshoot and jiggle across frames like gelatin.',
+  },
+  {
+    id: 'swarm',
+    name: 'Repulsive Bio-Swarm',
+    badge: 'Physics',
+    description: 'Momentum + spatial-grid core repulsion so streams of pixels push around each other like living sand.',
   },
   {
     id: 'voronoi',
     name: 'Voronoi Cell Shift',
     badge: 'JFA GPU',
     description: 'Gap-free GPU Jump-Flood Voronoi tessellation morphing frame to frame.',
+  },
+  {
+    id: 'ripple',
+    name: 'Pond Ripple Wave',
+    badge: 'Wave',
+    description: 'Staggered radial phase delays make changes wash across the video in rolling liquid ripples.',
+  },
+  {
+    id: 'vortex',
+    name: 'Ink Vortex Wake',
+    badge: 'Swirl',
+    description: 'Moving pixels kick up rotational eddies perpendicular to travel like ink dropped in water.',
+  },
+  {
+    id: 'glitch',
+    name: 'Datamosh Smear',
+    badge: 'Glitch',
+    description: 'Horizontal scanline bands randomly lag and freeze before snapping forward in datamosh bursts.',
+  },
+  {
+    id: 'fluid',
+    name: 'Fluid Curl Flow',
+    badge: 'Liquid',
+    description: 'Adds a gentle divergence-free curl swirl as pixels flow between frames.',
   },
   {
     id: 'arc',
@@ -742,7 +790,7 @@ function syncTimelineUI() {
   timelineFrameLabel.textContent = `${Math.floor(state.playhead) + 1}/${state.totalFrames}`;
 }
 
-function renderCurrentPlayhead() {
+function renderCurrentPlayhead(dtSec = 1 / 60) {
   if (state.totalFrames < 2 || !state.perms[0]) return;
   const maxIdx = state.totalFrames - 1;
   const clamped = Math.max(0, Math.min(maxIdx, state.playhead));
@@ -751,7 +799,7 @@ function renderCurrentPlayhead() {
   const frac = clamped - idxA;
 
   if (state.perms[idxA] && state.perms[idxB]) {
-    renderer.renderVideoInterpolated(state.perms[idxA], state.perms[idxB], frac, state.interpStyle);
+    renderer.renderVideoInterpolated(state.perms[idxA], state.perms[idxB], frac, state.interpStyle, dtSec);
     drawOriginalPiP(frac < 0.5 ? idxA : idxB);
   }
 }
@@ -1297,7 +1345,7 @@ function tick(now) {
       }
     }
 
-    renderCurrentPlayhead();
+    renderCurrentPlayhead(dt);
     syncTimelineUI();
   }
 
