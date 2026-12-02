@@ -1068,12 +1068,23 @@ demoSelect.addEventListener('change', () => {
 
 // Palette Image Upload & Preset Wiring
 function initPalettePresets() {
+  const paletteGroup = document.createElement('optgroup');
+  paletteGroup.label = 'All-RGB & Gradients';
+  const artGroup = document.createElement('optgroup');
+  artGroup.label = 'Art Presets';
+
   for (const preset of PRESETS) {
     const opt = document.createElement('option');
     opt.value = preset.id;
     opt.textContent = preset.name;
-    palettePresetSelect.appendChild(opt);
+    if (preset.category === 'palette') {
+      paletteGroup.appendChild(opt);
+    } else {
+      artGroup.appendChild(opt);
+    }
   }
+  if (paletteGroup.children.length > 0) palettePresetSelect.appendChild(paletteGroup);
+  if (artGroup.children.length > 0) palettePresetSelect.appendChild(artGroup);
 }
 
 function updateDefaultPaletteThumb(frame0Rgba, w, h) {

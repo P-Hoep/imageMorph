@@ -1149,7 +1149,155 @@ function drawOpticalVortex(size = 512) {
   return c;
 }
 
+function drawAllRgbCube(size = 512) {
+  const c = createCanvas(size);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const tiles = 16;
+  const tileSize = size / tiles;
+  const denom = Math.max(1, tileSize - 1);
+
+  for (let y = 0; y < size; y++) {
+    const ty = Math.min(tiles - 1, Math.floor(y / tileSize));
+    const ly = Math.min(1, Math.max(0, (y - ty * tileSize) / denom));
+    const b = Math.round(ly * 255);
+    const rowOff = y * size * 4;
+    for (let x = 0; x < size; x++) {
+      const tx = Math.min(tiles - 1, Math.floor(x / tileSize));
+      const lx = Math.min(1, Math.max(0, (x - tx * tileSize) / denom));
+      const r = ty * tiles + tx;
+      const g = Math.round(lx * 255);
+      const p = rowOff + x * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+function hslToRgb255(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = (h % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r1 = 0, g1 = 0, b1 = 0;
+  if (hp < 1) { r1 = c; g1 = x; }
+  else if (hp < 2) { r1 = x; g1 = c; }
+  else if (hp < 3) { g1 = c; b1 = x; }
+  else if (hp < 4) { g1 = x; b1 = c; }
+  else if (hp < 5) { r1 = x; b1 = c; }
+  else { r1 = c; b1 = x; }
+  const m = l - c * 0.5;
+  return [
+    Math.round((r1 + m) * 255),
+    Math.round((g1 + m) * 255),
+    Math.round((b1 + m) * 255),
+  ];
+}
+
+function drawFullSpectrumGradient(size = 512) {
+  const c = createCanvas(size);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const inv = 1 / Math.max(1, size - 1);
+
+  for (let y = 0; y < size; y++) {
+    const ny = y * inv;
+    // Left 88% full hue/lightness sweep; right 12% neutral grayscale ramp for balanced whites/grays/blacks
+    const rowOff = y * size * 4;
+    for (let x = 0; x < size; x++) {
+      const nx = x * inv;
+      const p = rowOff + x * 4;
+      if (nx < 0.88) {
+        const h = (nx / 0.88) * 360;
+        // Vary saturation slightly across vertical bands to cover muted + vivid tones
+        const s = 0.25 + 0.75 * Math.sin(Math.min(1, ny) * Math.PI);
+        const [r, g, b] = hslToRgb255(h, s, ny);
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+      } else {
+        const v = Math.round(ny * 255);
+        data[p] = v;
+        data[p + 1] = v;
+        data[p + 2] = v;
+      }
+      data[p + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+function drawMultiGradientPrism(size = 512) {
+  const c = createCanvas(size);
+  const ctx = c.getContext('2d');
+  const bands = [
+    ['#000000', '#1e293b', '#64748b', '#cbd5e1', '#ffffff'],
+    ['#1a002b', '#7c3aed', '#ec4899', '#fb7185', '#ffe4e6'],
+    ['#041b2d', '#0284c7', '#06b6d4', '#5eead4', '#ecfeff'],
+    ['#052e16', '#16a34a', '#84cc16', '#facc15', '#fef9c3'],
+    ['#2b0904', '#dc2626', '#f97316', '#fbbf24', '#fffbeb'],
+    ['#1f130c', '#7c4a2d', '#c68642', '#f1c27d', '#ffdbac'],
+    ['#090d16', '#312e81', '#2563eb', '#38bdf8', '#e0f2fe'],
+    ['#180424', '#9333ea', '#e11d48', '#fb923c', '#fef08a'],
+  ];
+  const bandH = size / bands.length;
+  for (let i = 0; i < bands.length; i++) {
+    const y0 = i * bandH;
+    const grad = ctx.createLinearGradient(0, y0, size, y0 + bandH * 0.35);
+    const stops = bands[i];
+    for (let s = 0; s < stops.length; s++) {
+      grad.addColorStop(s / (stops.length - 1), stops[s]);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, Math.floor(y0), size, Math.ceil(bandH) + 1);
+  }
+  return c;
+}
+
+function drawColorWheelSpectrum(size = 512) {
+  const c = createCanvas(size);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const half = size * 0.5;
+  const maxR = Math.SQRT2 * half;
+
+  for (let y = 0; y < size; y++) {
+    const dy = y - half;
+    const rowOff = y * size * 4;
+    for (let x = 0; x < size; x++) {
+      const dx = x - half;
+      const dist = Math.hypot(dx, dy) / maxR;
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI + 180;
+      // Center is pure white, mid-ring is vivid full-saturation hues, corners fade to pure black
+      const l = Math.max(0, Math.min(1, 1 - dist * 1.05));
+      const s = Math.sin(Math.min(1, dist * 1.15) * Math.PI);
+      const [r, g, b] = hslToRgb255(angle, s, l);
+      const p = rowOff + x * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
 export const PRESETS = [
+  { id: 'allrgb', name: 'All-RGB Color Cube', category: 'palette', render: drawAllRgbCube },
+  { id: 'spectrum', name: 'Full HSL Spectrum', category: 'palette', render: drawFullSpectrumGradient },
+  { id: 'prism_grad', name: 'Multi-Gradient Prism', category: 'palette', render: drawMultiGradientPrism },
+  { id: 'colorwheel', name: 'Radial Color Wheel', category: 'palette', render: drawColorWheelSpectrum },
   { id: 'sunset', name: 'Sunset Peaks', render: drawSunsetMountain },
   { id: 'portrait', name: 'Pop Portrait', render: drawPopPortrait },
   { id: 'wave', name: 'Great Wave', render: drawGreatWave },
