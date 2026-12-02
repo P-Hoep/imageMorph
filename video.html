@@ -267,11 +267,15 @@
         <section class="panel-section">
           <div class="section-header">
             <h2>Quick Vibe Presets</h2>
-            <span class="tiny-note">16 presets</span>
+            <span class="tiny-note">20 presets</span>
           </div>
           <div class="subtle-presets" id="vibePresets">
             <button class="chip-btn" data-style="edge_cling" data-shape="circle" data-trails="1" data-edge="80" data-edge-mode="cling">Edge Magnet</button>
             <button class="chip-btn" data-style="edge_orbit" data-shape="circle" data-trails="1" data-edge="85" data-edge-mode="glow">Neon Outline</button>
+            <button class="chip-btn" data-style="edge_cling" data-shape="circle" data-trails="1" data-edge="75" data-edge-mode="cling" data-slit="vertical" data-slit-depth="45" data-slit-style="smooth">Time-Slice Cling</button>
+            <button class="chip-btn" data-style="liquid" data-shape="circle" data-trails="1" data-edge="25" data-edge-mode="contour" data-slit="radial" data-slit-depth="55" data-slit-style="smooth">Radial Time-Warp</button>
+            <button class="chip-btn" data-style="edge_orbit" data-shape="circle" data-trails="1" data-edge="80" data-edge-mode="glow" data-slit="spiral" data-slit-depth="50" data-slit-style="smooth">Spiral Slit-Orbit</button>
+            <button class="chip-btn" data-style="smooth" data-shape="rounded" data-trails="0" data-edge="20" data-edge-mode="glow" data-slit="horizontal" data-slit-depth="60" data-slit-style="strips">Venetian Strips</button>
             <button class="chip-btn" data-style="edge_shatter" data-shape="rounded" data-trails="0" data-edge="75" data-edge-mode="stagger">Edge Shatter</button>
             <button class="chip-btn" data-style="magnetic" data-shape="circle" data-trails="1" data-edge="45" data-edge-mode="contour">Magnetic Ink</button>
             <button class="chip-btn" data-style="embers" data-shape="circle" data-trails="1" data-edge="35" data-edge-mode="glow">Fire Embers</button>
@@ -334,6 +338,32 @@
             </div>
             <div class="field-help">
               Uses live per-frame 3×3 Sobel edges to magnetically cling, steer, stagger, or illuminate particles
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="slitModeSelect">Slit-Scan Time Warp</label>
+              <span class="value-badge" id="slitDepthValue">35%</span>
+            </div>
+            <select id="slitModeSelect">
+              <option value="off" selected>Off (Synced Time)</option>
+              <option value="vertical">Vertical Scan (Top → Bottom)</option>
+              <option value="horizontal">Horizontal Scan (Left → Right)</option>
+              <option value="radial">Radial Ripple (Center → Out)</option>
+              <option value="spiral">Spiral Time-Vortex</option>
+              <option value="wave">Sine Wave Curtain</option>
+              <option value="luma">Luminance Echo (Bright → Dark)</option>
+              <option value="edge">Edge Time-Lock (Edges Now, Fill Lags)</option>
+            </select>
+            <input type="range" id="slitDepthSlider" min="0" max="100" value="35" />
+            <div class="segmented" id="slitStyleSegmented">
+              <button class="seg-btn active" data-slit-style="smooth">Smooth</button>
+              <button class="seg-btn" data-slit-style="strips">24 Strips</button>
+              <button class="seg-btn" data-slit-style="mirror">Mirror</button>
+            </div>
+            <div class="field-help">
+              Warps each region to a different moment in the video—combines live with any particle style &amp; edge effect
             </div>
           </div>
 

@@ -208,6 +208,10 @@ const trailsToggle = document.getElementById('trailsToggle');
 const edgeInfluenceSlider = document.getElementById('edgeInfluenceSlider');
 const edgeInfluenceValue = document.getElementById('edgeInfluenceValue');
 const edgeBehaviorSegmented = document.getElementById('edgeBehaviorSegmented');
+const slitModeSelect = document.getElementById('slitModeSelect');
+const slitDepthSlider = document.getElementById('slitDepthSlider');
+const slitDepthValue = document.getElementById('slitDepthValue');
+const slitStyleSegmented = document.getElementById('slitStyleSegmented');
 const pipToggle = document.getElementById('pipToggle');
 
 const btnExportPng = document.getElementById('btnExportPng');
@@ -1059,7 +1063,16 @@ function renderCurrentPlayhead(dtSec = 1 / 60) {
   const frac = clamped - idxA;
 
   if (state.perms[idxA] && state.perms[idxB]) {
-    renderer.renderVideoInterpolated(state.perms[idxA], state.perms[idxB], frac, state.interpStyle, dtSec);
+    renderer.renderVideoInterpolated(
+      state.perms[idxA],
+      state.perms[idxB],
+      frac,
+      state.interpStyle,
+      dtSec,
+      state.perms,
+      clamped,
+      state.loop
+    );
     drawOriginalPiP(frac < 0.5 ? idxA : idxB);
   }
 }
@@ -1372,7 +1385,7 @@ speedSlider.addEventListener('input', () => {
   speedValue.textContent = `${state.speed.toFixed(1)}×`;
 });
 
-// Quick 1-click Vibe Presets (Style + Pixel Shape + Trails + Sobel Edge)
+// Quick 1-click Vibe Presets (Style + Pixel Shape + Trails + Sobel Edge + Slit-Scan)
 vibePresets.addEventListener('click', (e) => {
   const btn = e.target.closest('.chip-btn');
   if (!btn) return;
@@ -1381,6 +1394,9 @@ vibePresets.addEventListener('click', (e) => {
   const trails = btn.dataset.trails === '1';
   const edgePct = btn.dataset.edge !== undefined ? parseInt(btn.dataset.edge, 10) : 0;
   const edgeMode = btn.dataset.edgeMode || 'contour';
+  const slitMode = btn.dataset.slit || 'off';
+  const slitDepthPct = btn.dataset.slitDepth !== undefined ? parseInt(btn.dataset.slitDepth, 10) : 35;
+  const slitStyle = btn.dataset.slitStyle || 'smooth';
 
   state.interpStyle = style;
   renderer.shape = shape;
@@ -1394,6 +1410,13 @@ vibePresets.addEventListener('click', (e) => {
   edgeInfluenceSlider.value = String(edgePct);
   edgeInfluenceValue.textContent = `${edgePct}%`;
 
+  renderer.slitMode = slitMode;
+  renderer.slitDepth = slitDepthPct / 100;
+  renderer.slitStyle = slitStyle;
+  slitModeSelect.value = slitMode;
+  slitDepthSlider.value = String(slitDepthPct);
+  slitDepthValue.textContent = `${slitDepthPct}%`;
+
   for (const el of vibePresets.querySelectorAll('.chip-btn')) {
     el.classList.toggle('active', el === btn);
   }
@@ -1405,6 +1428,9 @@ vibePresets.addEventListener('click', (e) => {
   }
   for (const el of edgeBehaviorSegmented.querySelectorAll('.seg-btn')) {
     el.classList.toggle('active', el.dataset.edge === edgeMode);
+  }
+  for (const el of slitStyleSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el.dataset.slitStyle === slitStyle);
   }
   renderCurrentPlayhead();
 });
@@ -1439,6 +1465,28 @@ edgeBehaviorSegmented.addEventListener('click', (e) => {
   renderer.edgeBehavior = btn.dataset.edge;
   renderer.colorsDirty = true;
   for (const el of edgeBehaviorSegmented.querySelectorAll('.seg-btn')) {
+    el.classList.toggle('active', el === btn);
+  }
+  renderCurrentPlayhead();
+});
+
+slitModeSelect.addEventListener('change', () => {
+  renderer.slitMode = slitModeSelect.value;
+  renderCurrentPlayhead();
+});
+
+slitDepthSlider.addEventListener('input', () => {
+  const val = parseInt(slitDepthSlider.value, 10);
+  slitDepthValue.textContent = `${val}%`;
+  renderer.slitDepth = val / 100;
+  renderCurrentPlayhead();
+});
+
+slitStyleSegmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  renderer.slitStyle = btn.dataset.slitStyle;
+  for (const el of slitStyleSegmented.querySelectorAll('.seg-btn')) {
     el.classList.toggle('active', el === btn);
   }
   renderCurrentPlayhead();

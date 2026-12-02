@@ -417,6 +417,14 @@ export class MorphRenderer {
     this.physGridSumVx = null;
     this.physGridSumVy = null;
 
+    // Optional composable Slit-Scan time-displacement settings for video
+    this.slitMode = 'off';       // 'off' | 'vertical' | 'horizontal' | 'radial' | 'spiral' | 'wave' | 'luma' | 'edge'
+    this.slitDepth = 0.35;       // 0..1 fraction of clip timeline
+    this.slitStyle = 'smooth';   // 'smooth' | 'strips' | 'mirror'
+    this.slitPermA = null;
+    this.slitPermB = null;
+    this.slitFrac = null;
+
     this.gl = canvas.getContext('webgl2', {
       antialias: false,
       alpha: false,
@@ -2342,6 +2350,11 @@ export class MorphRenderer {
     this.liveAttractX = new Float32Array(count);
     this.liveAttractY = new Float32Array(count);
 
+    // Reusable slit-scan per-pixel time-slice buffers
+    this.slitPermA = new Int32Array(count);
+    this.slitPermB = new Int32Array(count);
+    this.slitFrac = new Float32Array(count);
+
     const invW = 1 / gridW;
     const invH = 1 / gridH;
     let rng = 135792468;
@@ -2382,7 +2395,7 @@ export class MorphRenderer {
    * `permA` and `permB` (both Int32Array mapping sourceIdx -> targetSlot) at `frac` in [0, 1].
    * Supports both stateless analytical styles and stateful liquid/inertia/laggy physics!
    */
-  renderVideoInterpolated(permA, permB, frac, style = 'smooth', dtSec = 1 / 60) {
+  renderVideoInterpolated(permA, permB, frac, style = 'smooth', dtSec = 1 / 60, allPerms = null, playhead = 0, loopWrap = true) {
     if (!this.count || !permA || !permB) return;
     const gridW = this.gridW || this.size;
     const gridH = this.gridH || this.size;
@@ -2404,13 +2417,83 @@ export class MorphRenderer {
     const u = style === 'linear' ? f : easeInOutCubic(f);
     const env = Math.sin(Math.PI * f);
 
+    const useSlit =
+      this.slitMode !== 'off'
+      && this.slitDepth > 0.001
+      && allPerms
+      && allPerms.length >= 2
+      && this.slitPermA;
+
     const needsLiveEdges =
       this.edgeInfluence > 0.001
       || style === 'edge_cling'
       || style === 'edge_orbit'
-      || style === 'edge_shatter';
+      || style === 'edge_shatter'
+      || (useSlit && this.slitMode === 'edge');
     if (needsLiveEdges) {
       this._ensureLiveVideoEdges(permB);
+    }
+
+    let pA = permA;
+    let pB = permB;
+    const slitF = this.slitFrac;
+
+    if (useSlit) {
+      const sA = this.slitPermA;
+      const sB = this.slitPermB;
+      const mode = this.slitMode;
+      const sStyle = this.slitStyle;
+      const maxIdx = allPerms.length - 1;
+      const lagFrames = this.slitDepth * maxIdx;
+      const srcLum = this.srcLum;
+      const eMag = this.liveEdgeMag;
+
+      for (let s = 0; s < this.count; s++) {
+        const refSlot = permA[s];
+        const rx = ((refSlot % gridW) + 0.5) * invW;
+        const ry = (((refSlot / gridW) | 0) + 0.5) * invH;
+        let d = 0;
+        if (mode === 'vertical') {
+          d = ry;
+        } else if (mode === 'horizontal') {
+          d = rx;
+        } else if (mode === 'radial') {
+          d = Math.min(1, Math.hypot(rx - 0.5, ry - 0.5) * 1.41421356);
+        } else if (mode === 'spiral') {
+          const ang = (Math.atan2(ry - 0.5, rx - 0.5) / (Math.PI * 2) + 1) % 1;
+          const rad = Math.min(1, Math.hypot(rx - 0.5, ry - 0.5) * 1.41421356);
+          d = rad * 0.65 + ang * 0.35;
+        } else if (mode === 'wave') {
+          d = 0.5 + 0.5 * Math.sin(ry * Math.PI * 4.0 + Math.sin(rx * Math.PI * 2.0) * 1.8);
+        } else if (mode === 'luma') {
+          d = 1.0 - (srcLum ? srcLum[s] : 0.5);
+        } else if (mode === 'edge') {
+          d = 1.0 - (eMag ? eMag[refSlot] : 0);
+        }
+
+        if (sStyle === 'strips') {
+          d = Math.floor(d * 24) / 23;
+        } else if (sStyle === 'mirror') {
+          d = Math.abs(d * 2 - 1);
+        }
+
+        let localT = playhead - d * lagFrames;
+        if (loopWrap) {
+          localT = ((localT % maxIdx) + maxIdx) % maxIdx;
+        } else {
+          if (localT < 0) localT = 0;
+          else if (localT > maxIdx) localT = maxIdx;
+        }
+        const fA = Math.min(maxIdx - 1, localT | 0);
+        const fB = fA + 1;
+        const pAf = allPerms[fA] || permA;
+        const pBf = allPerms[fB] || permB;
+        sA[s] = pAf[s];
+        sB[s] = pBf[s];
+        slitF[s] = localT - fA;
+      }
+      pA = sA;
+      pB = sB;
     }
 
     // Stateful Swarm / Flocking spatial-grid styles
@@ -2447,9 +2530,10 @@ export class MorphRenderer {
       const avgPerCell = this.count / (G * G);
       const damp = isFlock ? Math.pow(0.08, dt) : Math.pow(0.04, dt);
       for (let s = 0; s < this.count; s++) {
-        const a = permA[s], b = permB[s];
-        const goalX = ((a % gridW) + 0.5) * invW + (((b % gridW) - (a % gridW)) * invW) * u;
-        const goalY = (((a / gridW) | 0) + 0.5) * invH + ((((b / gridW) | 0) - ((a / gridW) | 0)) * invH) * u;
+        const a = pA[s], b = pB[s];
+        const lu = useSlit ? easeInOutCubic(slitF[s]) : u;
+        const goalX = ((a % gridW) + 0.5) * invW + (((b % gridW) - (a % gridW)) * invW) * lu;
+        const goalY = (((a / gridW) | 0) + 0.5) * invH + ((((b / gridW) | 0) - ((a / gridW) | 0)) * invH) * lu;
 
         let ax = (goalX - vx[s]) * (isFlock ? 24.0 : 28.0);
         let ay = (goalY - vy[s]) * (isFlock ? 24.0 : 28.0);
@@ -2529,13 +2613,14 @@ export class MorphRenderer {
       const attY = this.liveAttractY;
 
       for (let s = 0; s < this.count; s++) {
-        const a = permA[s], b = permB[s];
+        const a = pA[s], b = pB[s];
+        const lu = useSlit ? easeInOutCubic(slitF[s]) : u;
         const ax0 = ((a % gridW) + 0.5) * invW;
         const ay0 = (((a / gridW) | 0) + 0.5) * invH;
         const bx0 = ((b % gridW) + 0.5) * invW;
         const by0 = (((b / gridW) | 0) + 0.5) * invH;
-        const goalX = ax0 + (bx0 - ax0) * u;
-        const goalY = ay0 + (by0 - ay0) * u;
+        const goalX = ax0 + (bx0 - ax0) * lu;
+        const goalY = ay0 + (by0 - ay0) * lu;
 
         if (isSyrup) {
           // Per-pixel variable viscous lag: thick syrupy trailing inertia
@@ -2644,13 +2729,16 @@ export class MorphRenderer {
       const bhY = 0.5 + 0.14 * Math.sin(tClock * 0.65);
 
       for (let s = 0; s < this.count; s++) {
-        const a = permA[s];
-        const b = permB[s];
+        const a = pA[s];
+        const b = pB[s];
+        const lf = useSlit ? slitF[s] : f;
+        const lu = useSlit ? (style === 'linear' ? lf : easeInOutCubic(lf)) : u;
+        const lenv = useSlit ? Math.sin(Math.PI * lf) : env;
         const ax = ((a % gridW) + 0.5) * invW;
         const ay = (((a / gridW) | 0) + 0.5) * invH;
 
         const i2 = s << 1;
-        if (a === b || f <= 0.0001) {
+        if (a === b || lf <= 0.0001) {
           pos[i2] = ax;
           pos[i2 + 1] = ay;
           vx[s] = ax; vy[s] = ay; vvx[s] = 0; vvy[s] = 0;
@@ -2662,29 +2750,29 @@ export class MorphRenderer {
         const by = (((b / gridW) | 0) + 0.5) * invH;
         const dx = bx - ax;
         const dy = by - ay;
-        let x = ax + dx * u;
-        let y = ay + dy * u;
-        let sc = 1.0 + 0.12 * env;
+        let x = ax + dx * lu;
+        let y = ay + dy * lu;
+        let sc = 1.0 + 0.12 * lenv;
 
         if (style === 'arc') {
-          const bend = (seeds[s] - 0.5) * 0.45 * env;
+          const bend = (seeds[s] - 0.5) * 0.45 * lenv;
           x = clamp01(x - dy * bend);
           y = clamp01(y + dx * bend);
         } else if (style === 'fluid') {
           const travel = Math.hypot(dx, dy);
-          const angle = (Math.sin(x * 10.0 + f * 3.0) + Math.cos(y * 10.0 - f * 2.5)) * Math.PI;
-          const amp = Math.min(0.035, travel * 0.32) * env;
+          const angle = (Math.sin(x * 10.0 + lf * 3.0) + Math.cos(y * 10.0 - lf * 2.5)) * Math.PI;
+          const amp = Math.min(0.035, travel * 0.32) * lenv;
           x = clamp01(x + Math.cos(angle) * amp);
           y = clamp01(y + Math.sin(angle) * amp);
         } else if (style === 'edge_shatter') {
           // Moving edges burst outward along Sobel normals like crystalline sparks then snap home
           const m = eMag ? eMag[b] : 0;
-          const burst = (0.015 + m * 0.085) * env * (0.6 + 0.8 * seeds[s]);
+          const burst = (0.015 + m * 0.085) * lenv * (0.6 + 0.8 * seeds[s]);
           const nx = eNx ? eNx[b] : 0;
           const ny = eNy ? eNy[b] : 0;
           x = clamp01(x + nx * burst);
           y = clamp01(y + ny * burst);
-          sc = 1.0 + m * 0.45 * env;
+          sc = 1.0 + m * 0.45 * lenv;
         } else if (style === 'magnetic') {
           // Dipole magnetic field lines steer moving pixels along smooth iron-filing arcs
           const r1x = x - pole1X, r1y = y - pole1Y;
@@ -2695,42 +2783,42 @@ export class MorphRenderer {
           const fy = r1y / d1 - r2y / d2;
           const fn = Math.hypot(fx, fy) + 1e-4;
           const travel = Math.hypot(dx, dy);
-          const amp = Math.min(0.055, travel * 0.48 + 0.012) * env;
+          const amp = Math.min(0.055, travel * 0.48 + 0.012) * lenv;
           x = clamp01(x + (fx / fn) * amp);
           y = clamp01(y + (fy / fn) * amp);
-          sc = 1.0 + 0.2 * env;
+          sc = 1.0 + 0.2 * lenv;
         } else if (style === 'blackhole') {
           // Orbital slingshot around a gently drifting gravitational well
           const rx = x - bhX;
           const ry = y - bhY;
           const dist = Math.hypot(rx, ry) + 0.03;
           const travel = Math.hypot(dx, dy);
-          const twist = Math.min(2.2, (0.45 + travel * 2.5) / (dist + 0.25)) * env;
+          const twist = Math.min(2.2, (0.45 + travel * 2.5) / (dist + 0.25)) * lenv;
           const ca = Math.cos(twist);
           const sa = Math.sin(twist);
-          const pull = 1.0 - 0.16 * env / (dist + 0.35);
+          const pull = 1.0 - 0.16 * lenv / (dist + 0.35);
           x = clamp01(bhX + (rx * ca - ry * sa) * pull);
           y = clamp01(bhY + (rx * sa + ry * ca) * pull);
-          sc = 1.0 + Math.min(0.38, 0.18 * env / (dist + 0.25));
+          sc = 1.0 + Math.min(0.38, 0.18 * lenv / (dist + 0.25));
         } else if (style === 'pixel_rain') {
           // Column-staggered Matrix digital rain cascade
           const col = Math.floor(ax * 28.0);
           const colHash = Math.sin(col * 91.7 + Math.floor(tClock * 2.0) * 13.3) * 0.5 + 0.5;
-          const localU = easeInOutCubic(clamp01(f * 1.45 - colHash * 0.45));
-          const drop = env * (0.04 + 0.06 * colHash) * Math.min(1.0, Math.hypot(dx, dy) * 6.0 + 0.3);
+          const localU = easeInOutCubic(clamp01(lf * 1.45 - colHash * 0.45));
+          const drop = lenv * (0.04 + 0.06 * colHash) * Math.min(1.0, Math.hypot(dx, dy) * 6.0 + 0.3);
           x = ax + dx * localU;
           y = clamp01(ay + dy * localU + drop);
-          sc = 1.0 + 0.22 * env * colHash;
+          sc = 1.0 + 0.22 * lenv * colHash;
         } else if (style === 'ripple') {
           // Staggered radial/diagonal pond ripple phase delay
           const wave = Math.sin(Math.hypot(ax - 0.5, ay - 0.5) * 14.0 - tClock * 4.0) * 0.5 + 0.5;
-          const localU = easeInOutCubic(clamp01(f * 1.35 - wave * 0.35));
+          const localU = easeInOutCubic(clamp01(lf * 1.35 - wave * 0.35));
           x = ax + dx * localU;
-          y = ay + dy * localU + Math.sin(wave * Math.PI) * 0.012 * env;
-          sc = 1.0 + 0.18 * env * wave;
+          y = ay + dy * localU + Math.sin(wave * Math.PI) * 0.012 * lenv;
+          sc = 1.0 + 0.18 * lenv * wave;
         } else if (style === 'vortex') {
           // Rotational ink-in-water eddy swirl perpendicular to motion
-          const swirl = (seeds[s] < 0.5 ? 1 : -1) * 0.72 * env;
+          const swirl = (seeds[s] < 0.5 ? 1 : -1) * 0.72 * lenv;
           const travel = Math.hypot(dx, dy);
           const ca = Math.cos(swirl * Math.min(1.5, travel * 6.0));
           const sa = Math.sin(swirl * Math.min(1.5, travel * 6.0));
@@ -2739,19 +2827,19 @@ export class MorphRenderer {
           const rx = x - mx, ry = y - my;
           x = clamp01(mx + rx * ca - ry * sa);
           y = clamp01(my + rx * sa + ry * ca);
-          sc = 1.0 + 0.18 * env;
+          sc = 1.0 + 0.18 * lenv;
         } else if (style === 'glitch') {
           // Datamosh horizontal scanline bands that lag & snap
           const band = Math.floor(ay * 18.0);
           const bandHash = Math.sin(band * 73.1 + Math.floor(tClock * 4.0) * 19.7) * 0.5 + 0.5;
-          const lagU = bandHash > 0.62 ? easeInOutCubic(clamp01((f - 0.35) / 0.65)) : u;
-          const smearX = bandHash > 0.72 ? (bandHash - 0.72) * 0.22 * env : 0;
+          const lagU = bandHash > 0.62 ? easeInOutCubic(clamp01((lf - 0.35) / 0.65)) : lu;
+          const smearX = bandHash > 0.72 ? (bandHash - 0.72) * 0.22 * lenv : 0;
           x = clamp01(ax + dx * lagU + smearX);
           y = ay + dy * lagU;
-          sc = 1.0 + (bandHash > 0.72 ? 0.22 * env : 0);
+          sc = 1.0 + (bandHash > 0.72 ? 0.22 * lenv : 0);
         } else if (style === 'depth3d') {
           const travel = Math.hypot(dx, dy);
-          const z = env * (0.06 + travel * 0.35);
+          const z = lenv * (0.06 + travel * 0.35);
           const persp = 1 / Math.max(0.45, 1 - z * 0.6);
           x = 0.5 + (x - 0.5) * persp;
           y = 0.5 + (y - 0.5) * persp;
@@ -2783,7 +2871,8 @@ export class MorphRenderer {
       const prevMode = this.mode;
       this.mode = style === 'voronoi' ? 'voronoi' : 'direct';
       const isStateful =
-        style === 'syrup'
+        useSlit
+        || style === 'syrup'
         || style === 'liquid'
         || style === 'jelly'
         || style === 'drip'
