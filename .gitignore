@@ -1,3 +1,29 @@
-node_modules/
+# ---- OS / editor ----
 .DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# ---- Web app / Cloudflare ----
+node_modules/
 .wrangler/
+.dev.vars
+.env
+.env.*
+
+# ---- Rust (rust-app) ----
+# Cargo build output (debug, release, bundled .app/.dmg)
+target/
+**/*.rs.bk
+*.pdb
+# Cargo.lock is intentionally committed: this is an application, not a library.
+
+# ---- Tauri ----
+# Auto-generated on every build from tauri.conf.json / capabilities
+rust-app/src-tauri/gen/schemas/
+# Code-signing / updater keys
+*.key
+*.p12
+*.pem

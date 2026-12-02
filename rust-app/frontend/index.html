@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ImageMorph Studio — Pixel Rearrangement Animator</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div>
+          <h1>ImageMorph Studio</h1>
+          <p class="subtitle">1-to-1 Bijective Pixel Rearrangement • Inspired by the Obama Algorithm</p>
+        </div>
+        <nav class="page-nav" aria-label="Studio pages">
+          <a class="nav-link active" href="./index.html">Image Morph</a>
+          <a class="nav-link" href="./video.html">Video Pixel-Shift</a>
+        </nav>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="stats-pill" id="statsPill">
+          <span class="engine-badge" id="statEngine">…</span>
+          <span class="dot">•</span>
+          <span id="statPixels">16,384 px</span>
+          <span class="dot">•</span>
+          <span id="statMoved">Moved —</span>
+          <span class="dot">•</span>
+          <span id="statTime">—</span>
+          <span class="dot">•</span>
+          <span id="statError">ΔRGB —</span>
+        </div>
+        <button class="btn btn-ghost" id="btnExportPng" title="Save current canvas frame as PNG">
+          Snapshot PNG
+        </button>
+        <button class="btn btn-accent" id="btnOpenGifModal" title="Export an infinite looping or boomerang GIF">
+          Export GIF
+        </button>
+        <button class="btn btn-primary" id="btnRecordVideo" title="Record one full morph animation as WebM video">
+          Record WebM
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- LEFT SIDEBAR: Source & Target Uploads + Solver Controls -->
+      <aside class="panel panel-left">
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>Images</h2>
+            <div class="header-links">
+              <button class="btn-link" id="btnRandomPair" title="Pick a random pair of presets">🎲 Random</button>
+              <button class="btn-link" id="btnSwapImages" title="Swap source and target images">⇅ Swap</button>
+            </div>
+          </div>
+
+          <!-- Source Upload Card -->
+          <div class="upload-card" id="sourceDropZone">
+            <input type="file" id="sourceFileInput" accept="image/*" hidden />
+            <div class="upload-thumb-wrap">
+              <img id="sourceThumb" alt="Source preview" />
+              <span class="upload-tag">SOURCE</span>
+            </div>
+            <div class="upload-meta">
+              <div class="upload-title" id="sourceLabel">Sunset Peaks</div>
+              <div class="upload-hint">Drop image or click to upload</div>
+              <div class="upload-controls">
+                <button class="btn btn-sm" id="btnUploadSource">Upload</button>
+                <select class="select-sm" id="sourcePresetSelect" aria-label="Source preset"></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Target Upload Card -->
+          <div class="upload-card" id="targetDropZone">
+            <input type="file" id="targetFileInput" accept="image/*" hidden />
+            <div class="upload-thumb-wrap">
+              <img id="targetThumb" alt="Target preview" />
+              <span class="upload-tag target-tag">TARGET</span>
+            </div>
+            <div class="upload-meta">
+              <div class="upload-title" id="targetLabel">Pop Portrait</div>
+              <div class="upload-hint">Drop image or click to upload</div>
+              <div class="upload-controls">
+                <button class="btn btn-sm" id="btnUploadTarget">Upload</button>
+                <select class="select-sm" id="targetPresetSelect" aria-label="Target preset"></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Recent Uploads Library (Cached in IndexedDB) -->
+          <div class="library-box" id="libraryBox" hidden>
+            <div class="library-header">
+              <span class="library-title">Recent Uploads (<span id="libraryCount">0</span>/12)</span>
+              <button class="btn-link btn-link-muted" id="btnClearLibrary" title="Clear saved uploads">Clear</button>
+            </div>
+            <div class="library-grid" id="libraryGrid"></div>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>Pixel Assignment Solver</h2>
+          </div>
+
+          <div class="field">
+            <label for="algorithmSelect">Algorithm</label>
+            <select id="algorithmSelect">
+              <option value="genetic" selected>Genetic Swaps (Obamify Fast)</option>
+              <option value="optimal">Optimal Transport (Auction)</option>
+              <option value="sort">Luminance + Chroma Sort (Instant)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="resolutionSelect">Grid Resolution</label>
+              <span class="value-badge" id="resolutionBadge">128 × 128</span>
+            </div>
+            <select id="resolutionSelect">
+              <option value="64">64 × 64 (4,096 px — Mosaic)</option>
+              <option value="128" selected>128 × 128 (16,384 px — Crisp)</option>
+              <option value="192">192 × 192 (36,864 px — Sharp)</option>
+              <option value="256">256 × 256 (65,536 px — High Res)</option>
+              <option value="384">384 × 384 (147,456 px — Ultra HD)</option>
+              <option value="512">512 × 512 (262,144 px — 512p)</option>
+              <option value="768">768 × 768 (589,824 px — ⚡ WebGPU HD)</option>
+              <option value="1024">1024 × 1024 (1.05M px — ⚡ WebGPU 1MP)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Subtlety Preset</label>
+            <div class="subtle-presets" id="subtlePresets">
+              <button class="chip-btn active" data-prox="18" data-lock="0" title="Full pixel transformation">Full Morph</button>
+              <button class="chip-btn" data-prox="58" data-lock="18" title="Balanced local rearrangement">Balanced</button>
+              <button class="chip-btn" data-prox="74" data-lock="32" title="Obamify subtle mode: keeps much of source anchored">Subtle</button>
+              <button class="chip-btn" data-prox="82" data-lock="44" title="Ultra-subtle: only key contrast areas shift">Whisper</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="proximitySlider">Proximity Importance</label>
+              <span class="value-badge" id="proximityValue">18%</span>
+            </div>
+            <input type="range" id="proximitySlider" min="0" max="100" value="18" />
+            <div class="field-help">
+              0% = full target match • High = Obamify subtle mode (pixels resist moving far)
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="moveThresholdSlider">Keep Similar Pixels Still</label>
+              <span class="value-badge" id="moveThresholdValue">0%</span>
+            </div>
+            <input type="range" id="moveThresholdSlider" min="0" max="100" value="0" />
+            <div class="field-help">
+              Locks pixels already close to the target in place so not every pixel moves
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="qualitySelect">Solver Quality</label>
+              <select id="qualitySelect">
+                <option value="fast">Fast</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="high">High Precision</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cropModeSelect">Image Crop</label>
+              <select id="cropModeSelect">
+                <option value="cover" selected>Center Crop</option>
+                <option value="contain">Fit (Letterbox)</option>
+                <option value="stretch">Stretch</option>
+              </select>
+            </div>
+          </div>
+
+          <button class="btn btn-accent btn-full" id="btnRecompute">
+            Recompute Pixel Mapping
+          </button>
+        </section>
+      </aside>
+
+      <!-- CENTER STAGE: Canvas & Playback Transport -->
+      <section class="stage-column">
+        <div class="workspace-tabs" id="workspaceTabs">
+          <button class="tab-pill active" data-tab="morph">Morph Studio</button>
+          <button class="tab-pill" data-tab="draw">Live Draw Mode <span class="tab-badge">Obamify</span></button>
+        </div>
+
+        <div class="canvas-frame" id="canvasFrame">
+          <canvas id="morphCanvas" width="768" height="768"></canvas>
+          <canvas id="drawCanvas" width="768" height="768" hidden></canvas>
+
+          <div class="solve-overlay" id="solveOverlay" hidden>
+            <div class="solve-pill">
+              <div class="spinner spinner-sm"></div>
+              <div class="solve-pill-body">
+                <div class="solve-pill-top">
+                  <span class="solve-stage" id="solveStage">Optimizing pixel swaps…</span>
+                  <span class="solve-pct" id="solvePct">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="solveProgressFill"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="record-badge" id="recordBadge" hidden>
+            <span class="rec-dot"></span> Recording WebM…
+          </div>
+        </div>
+
+        <!-- Playback Transport (Morph Studio) -->
+        <div class="transport-bar" id="morphTransport">
+          <div class="transport-buttons">
+            <button class="btn btn-icon btn-primary" id="btnPlayPause" title="Play / Pause (Space)">
+              ▶
+            </button>
+            <button class="btn btn-icon" id="btnRestart" title="Restart from Source (R)">
+              ⏮
+            </button>
+            <button class="btn btn-icon" id="btnFlipDir" title="Flip Direction (Source ↔ Target)">
+              ⇄
+            </button>
+            <button class="btn btn-toggle active" id="btnLoop" title="Auto Ping-Pong Loop">
+              Loop
+            </button>
+          </div>
+
+          <div class="scrubber-wrap">
+            <span class="scrub-label">SRC</span>
+            <input type="range" id="timelineSlider" min="0" max="1000" value="0" />
+            <span class="scrub-label">TGT</span>
+            <span class="scrub-pct" id="timelinePct">0%</span>
+          </div>
+
+          <div class="speed-wrap">
+            <label for="speedSlider">Speed</label>
+            <input type="range" id="speedSlider" min="25" max="250" value="100" />
+            <span class="value-badge" id="speedValue">1.0×</span>
+          </div>
+        </div>
+
+        <!-- Live Draw Mode Toolbar (Obamify Draw Mode) -->
+        <div class="draw-toolbar" id="drawToolbar" hidden>
+          <div class="draw-row">
+            <div class="swatch-strip" id="drawSwatches"></div>
+            <input type="color" id="drawColorPicker" value="#f48c36" title="Custom brush color" />
+            <div class="draw-slider-group">
+              <label for="drawBrushSlider">Brush</label>
+              <input type="range" id="drawBrushSlider" min="2" max="24" value="8" />
+            </div>
+            <div class="draw-slider-group">
+              <label for="drawPullSlider">Morph Pull</label>
+              <input type="range" id="drawPullSlider" min="0" max="100" value="60" />
+            </div>
+          </div>
+          <div class="draw-row draw-actions">
+            <button class="btn btn-sm btn-toggle active" id="btnDrawMorphToggle">Live Morph: ON</button>
+            <button class="btn btn-sm" id="btnDrawConfetti" title="Scatter target-palette pixels and watch them self-assemble">
+              Scatter Confetti
+            </button>
+            <button class="btn btn-sm" id="btnDrawClear">Clear</button>
+            <button class="btn btn-sm btn-primary" id="btnDrawToMorph" title="Use your live drawing as the Source image in Morph Studio">
+              Use as Source →
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT SIDEBAR: Animation Modes & Visual Settings -->
+      <aside class="panel panel-right">
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>Animation Styles</h2>
+            <span class="tiny-note">20 modes</span>
+          </div>
+          <div class="mode-list" id="modeList"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-header">
+            <h2>Visual Polish</h2>
+          </div>
+
+          <div class="field">
+            <label>Pixel Shape</label>
+            <div class="segmented segmented-4" id="shapeSegmented">
+              <button class="seg-btn active" data-shape="square">Pixels</button>
+              <button class="seg-btn" data-shape="rounded">Tiles</button>
+              <button class="seg-btn" data-shape="circle">Beads</button>
+              <button class="seg-btn" data-shape="voronoi">Voronoi</button>
+            </div>
+          </div>
+
+          <div class="field toggle-row">
+            <div>
+              <label for="trailsToggle">Motion Trails</label>
+              <div class="field-help">Soft persistence glow while pixels fly</div>
+            </div>
+            <input type="checkbox" id="trailsToggle" class="switch" />
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label for="colorAssistSlider">Target Color Assist</label>
+              <span class="value-badge" id="colorAssistValue">0%</span>
+            </div>
+            <input type="range" id="colorAssistSlider" min="0" max="100" value="0" />
+            <div class="field-help">
+              0% = strictly pure rearranged source pixels (true Obama Algorithm)
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- GIF Export Modal -->
+  <div class="modal-backdrop" id="gifModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="gifModalTitle">
+      <div class="modal-header">
+        <h3 id="gifModalTitle">Export Looping GIF</h3>
+        <button class="btn-icon-close" id="btnCloseGifModal" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <label>Loop Style</label>
+          <div class="segmented segmented-2" id="gifLoopSegmented">
+            <button class="seg-btn active" data-loop="boomerang">Boomerang (A → B → A)</button>
+            <button class="seg-btn" data-loop="forward">Forward Loop (A → B)</button>
+          </div>
+          <div class="field-help">
+            Boomerang plays forward to the target, holds briefly, then reverses seamlessly back to the source.
+          </div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="gifSizeSelect">GIF Resolution</label>
+            <select id="gifSizeSelect">
+              <option value="256">256 × 256 (Compact)</option>
+              <option value="384" selected>384 × 384 (Balanced)</option>
+              <option value="512">512 × 512 (HD)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="gifFpsSelect">Frame Rate</label>
+            <select id="gifFpsSelect">
+              <option value="15">15 fps (Smaller)</option>
+              <option value="20" selected>20 fps (Smooth)</option>
+              <option value="24">24 fps (Silky)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-row">
+            <label for="gifHoldSlider">Pause on Source & Target</label>
+            <span class="value-badge" id="gifHoldValue">0.6s</span>
+          </div>
+          <input type="range" id="gifHoldSlider" min="0" max="15" value="6" />
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelGif">Cancel</button>
+        <button class="btn btn-primary" id="btnStartGifExport">Generate Looping GIF</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
