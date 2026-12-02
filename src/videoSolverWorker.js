@@ -86,10 +86,10 @@ self.onmessage = (event) => {
     ? 0
     : (Math.pow(proximityWeight, 2.4) * 900000) / (2 * count);
 
-  const resScale = maxDim <= 96 ? 1.0 : maxDim <= 128 ? 0.85 : maxDim <= 192 ? 0.62 : maxDim <= 256 ? 0.45 : maxDim <= 384 ? 0.30 : 0.22;
+  const resScale = maxDim <= 96 ? 1.0 : maxDim <= 128 ? 0.85 : maxDim <= 192 ? 0.62 : maxDim <= 256 ? 0.45 : maxDim <= 384 ? 0.30 : maxDim <= 512 ? 0.22 : maxDim <= 768 ? 0.14 : 0.09;
   const basePasses = quality === 'fast' ? 16 : quality === 'high' ? 48 : 28;
-  const passesPerFrame = Math.max(6, Math.round(basePasses * resScale));
-  const attemptsPerPass = Math.round(count * (maxDim >= 384 ? 1.15 : 1.5));
+  const passesPerFrame = Math.max(4, Math.round(basePasses * resScale));
+  const attemptsPerPass = Math.round(count * (maxDim >= 512 ? 1.0 : maxDim >= 384 ? 1.15 : 1.5));
 
   const prevX = new Int16Array(count);
   const prevY = new Int16Array(count);

@@ -487,7 +487,8 @@ export async function solveImageWebGPU({
 
   const snapshots = [new Int32Array(initPerm)];
   const totalBatches = Math.ceil(schedule.length / batchSize);
-  const snapStride = Math.max(1, Math.floor(totalBatches / 9));
+  const maxSnaps = count > 300000 ? 5 : 9;
+  const snapStride = Math.max(1, Math.floor(totalBatches / maxSnaps));
 
   const cleanup = () => {
     srcBuf.destroy(); dstBuf.destroy(); lockBuf.destroy(); prevBuf.destroy();

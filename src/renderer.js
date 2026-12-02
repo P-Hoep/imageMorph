@@ -540,8 +540,8 @@ export class MorphRenderer {
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const desiredW = Math.min(1024, Math.max(this.gridW || 256, Math.round(cssWidth * dpr)));
-    const desiredH = Math.min(1024, Math.max(this.gridH || 256, Math.round(cssHeight * dpr)));
+    const desiredW = Math.min(1536, Math.max(this.gridW || 256, Math.round(cssWidth * dpr)));
+    const desiredH = Math.min(1536, Math.max(this.gridH || 256, Math.round(cssHeight * dpr)));
     const pxW = Math.max(128, desiredW);
     const pxH = Math.max(128, desiredH);
     if (this.canvas.width !== pxW || this.canvas.height !== pxH) {

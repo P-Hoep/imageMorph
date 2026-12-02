@@ -84,7 +84,7 @@ export async function saveUploadedImageToLibrary(imageSource, name) {
     const record = {
       id,
       name: name || 'Uploaded Image',
-      dataUrl: encodeImageForCache(imageSource, 768),
+      dataUrl: encodeImageForCache(imageSource, 1024),
       thumbUrl: encodeThumbForCache(imageSource, 128),
       createdAt: Date.now(),
     };

@@ -142,13 +142,13 @@ function solveGenetic(size, src, dst, proximityWeight, moveThreshold, quality, o
   const srArr = src.r, sgArr = src.g, sbArr = src.b;
   const drArr = dst.r, dgArr = dst.g, dbArr = dst.b;
 
-  // Scale pass count gracefully so 512x512 stays fast (~1-3s) while 128x128 is ultra-crisp
-  const resScale = size <= 128 ? 1.0 : size <= 256 ? 0.62 : size <= 384 ? 0.42 : 0.30;
+  // Scale pass count gracefully so high-res grids stay responsive on CPU fallback
+  const resScale = size <= 128 ? 1.0 : size <= 256 ? 0.62 : size <= 384 ? 0.42 : size <= 512 ? 0.30 : size <= 768 ? 0.16 : 0.10;
   const basePasses = quality === 'fast' ? 55 : quality === 'high' ? 185 : 105;
-  const totalPasses = Math.max(24, Math.round(basePasses * resScale));
-  const attemptsPerPass = Math.max(activeCount, Math.round(activeCount * (size >= 384 ? 1.35 : 1.85)));
+  const totalPasses = Math.max(14, Math.round(basePasses * resScale));
+  const attemptsPerPass = Math.max(activeCount, Math.round(activeCount * (size >= 384 ? 1.25 : 1.85)));
 
-  const totalSnapshots = size >= 384 ? 14 : 22;
+  const totalSnapshots = size >= 768 ? 6 : size >= 384 ? 14 : 22;
   const snapshots = [invertPermutation(perm, count)];
   const snapshotInterval = Math.max(1, Math.floor(totalPasses / (totalSnapshots - 1)));
 
