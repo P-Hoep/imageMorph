@@ -1,5 +1,5 @@
 /**
- * Real-Time Obamify Drawing Mode ("Draw → Target")
+ * Real-Time Drawing Mode ("Draw → Target")
  *
  * Paint freely on the canvas; every frame, the engine runs real-time
  * pairwise pixel swaps strictly rearranging the exact pixels you painted

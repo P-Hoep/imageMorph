@@ -12,7 +12,7 @@ export const ANIMATION_MODES = [
     id: 'fluid',
     name: 'Fluid Swarm',
     badge: 'Physics',
-    description: 'Obamify-style spring attraction with grid repulsion so moving pixels flow like liquid.',
+    description: 'Spring attraction with grid repulsion so moving pixels flow like liquid.',
   },
   {
     id: 'voronoi',

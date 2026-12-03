@@ -6,7 +6,7 @@
 //!    Sobel edge map, preset generator, image analyzer, GPU/CPU benchmark, pixel mapping export,
 //!    engine & style discovery)
 //!  - 3 Resources (`imagemorph://engine/status`, `imagemorph://catalog/styles`, `imagemorph://docs/usage`)
-//!  - 3 Prompts (`create_obamify_boomerang`, `create_subtle_morph`, `create_edge_guided_morph`)
+//!  - 3 Prompts (`create_boomerang_morph`, `create_subtle_morph`, `create_edge_guided_morph`)
 
 use crate::gif_export::encode_looping_gif;
 use crate::solver_cpu::{solve_image_cpu, solve_image_sort, solve_video_cpu};
@@ -151,7 +151,7 @@ impl McpServer {
                 let doc = "# ImageMorph Studio MCP Server\n\n\
                 Native Rust + Apple Metal (`wgpu`) + Rayon bijective pixel-rearrangement engine.\n\n\
                 ## Common Workflows\n\
-                1. **Obamify Boomerang GIF**: Call `morph_images_to_gif` with `source_path`, `target_path`, `output_path`, `boomerang: true`, `style: \"vortex\"` (or `\"fluid\"`, `\"blackhole\"`, `\"wave\"`, `\"gravity\"`).\n\
+                1. **Boomerang GIF**: Call `morph_images_to_gif` with `source_path`, `target_path`, `output_path`, `boomerang: true`, `style: \"vortex\"` (or `\"fluid\"`, `\"blackhole\"`, `\"wave\"`, `\"gravity\"`).\n\
                 2. **Subtle Hybrid Morph**: Set `proximity_weight: 0.75` and `move_threshold: 0.32` so similar pixels stay anchored.\n\
                 3. **Sobel Edge-Guided Particles**: Set `edge_influence: 0.75` and `edge_behavior: \"contour\" | \"stagger\" | \"glow\"`.\n\
                 4. **Multi-Image Sequence**: Call `morph_sequence_to_gif` with 2+ images to conserve Image 1's pixels across the whole sequence.\n";
@@ -183,8 +183,8 @@ impl McpServer {
         let out = args.get("output_path").and_then(|v| v.as_str()).unwrap_or("<output.gif>");
 
         let (desc, text) = match name {
-            "create_obamify_boomerang" => (
-                "Create an Obamify-style bijective pixel-rearrangement boomerang GIF",
+            "create_boomerang_morph" => (
+                "Create a bijective pixel-rearrangement boomerang GIF",
                 format!(
                     "Use `morph_images_to_gif` to transform `{src}` into `{tgt}` and save a seamless boomerang GIF at `{out}`. \
                      Use `resolution: 128`, `algorithm: \"genetic\"`, `proximity_weight: 0.18`, `style: \"vortex\"`, `boomerang: true`, `fps: 20`, `hold_sec: 0.6`."
@@ -1672,7 +1672,7 @@ fn resource_list() -> Value {
         {
             "uri": "imagemorph://docs/usage",
             "name": "ImageMorph MCP Usage Guide",
-            "description": "Workflow recipes for Obamify boomerang GIFs, subtle morphs, and edge-guided renders",
+            "description": "Workflow recipes for boomerang GIFs, subtle morphs, and edge-guided renders",
             "mimeType": "text/markdown"
         }
     ])
@@ -1681,8 +1681,8 @@ fn resource_list() -> Value {
 fn prompt_list() -> Value {
     json!([
         {
-            "name": "create_obamify_boomerang",
-            "description": "Generate an Obamify-style bijective pixel-rearrangement boomerang GIF",
+            "name": "create_boomerang_morph",
+            "description": "Generate a bijective pixel-rearrangement boomerang GIF",
             "arguments": [
                 { "name": "source_path", "required": true },
                 { "name": "target_path", "required": true },

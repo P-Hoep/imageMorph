@@ -1,7 +1,8 @@
 {
   "name": "imagemorph",
   "version": "1.0.0",
-  "description": "Pixel-rearrangement image morphing studio inspired by the Obama Algorithm (Obamify)",
+  "description": "Pixel-rearrangement image morphing studio",
+  "license": "Apache-2.0",
   "private": true,
   "scripts": {
     "start": "node server.js"

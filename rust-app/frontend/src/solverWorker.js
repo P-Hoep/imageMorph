@@ -4,11 +4,11 @@
  *
  * Supports:
  *  - High resolutions up to 512x512 (262,144 pixels)
- *  - Wide exponential Proximity Importance (Obamify-style subtle mode)
+ *  - Wide exponential Proximity Importance (subtle mode)
  *  - Move Threshold (locks already-close pixels in place so not every pixel has to move)
  *
  * Algorithms:
- *  - 'genetic' : Coarse-to-fine stochastic pairwise swapper (Obamify-style, fast & high-res)
+ *  - 'genetic' : Coarse-to-fine stochastic pairwise swapper (fast & high-res)
  *  - 'optimal' : Epsilon-scaling Auction Algorithm (Optimal Transport) + local refinement
  *  - 'sort'    : Instant perceptual luminance + chroma sorting
  */
@@ -81,7 +81,7 @@ function invertPermutation(targetToSource, count) {
  */
 function computeProxK(proximityWeight, count) {
   if (proximityWeight <= 0.001) return 0;
-  // Exponential curve: 0% = pure color match, 45% = balanced local, 76% = subtle Obamify, 95% = ultra-subtle
+  // Exponential curve: 0% = pure color match, 45% = balanced local, 76% = subtle, 95% = ultra-subtle
   const shaped = Math.pow(proximityWeight, 3.0) * 850000;
   return shaped / (2 * count);
 }
@@ -116,7 +116,7 @@ function buildLockedMask(src, dst, count, moveThreshold) {
 }
 
 /**
- * Algorithm 1: Genetic / Coarse-to-Fine Pairwise Swapper (Obamify-inspired)
+ * Algorithm 1: Genetic / Coarse-to-Fine Pairwise Swapper
  * Highly optimized for up to 512x512 (262,144 pixels).
  */
 function solveGenetic(width, height, src, dst, proximityWeight, moveThreshold, quality, onProgress, onPreview) {

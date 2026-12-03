@@ -15,7 +15,7 @@
         </div>
         <div>
           <h1>ImageMorph Studio</h1>
-          <p class="subtitle">1-to-1 Bijective Pixel Rearrangement • Inspired by the Obama Algorithm</p>
+          <p class="subtitle">1-to-1 Bijective Pixel Rearrangement</p>
         </div>
         <nav class="page-nav" aria-label="Studio pages">
           <a class="nav-link active" href="./index.html">Image Morph</a>
@@ -111,7 +111,7 @@
           <div class="field">
             <label for="algorithmSelect">Algorithm</label>
             <select id="algorithmSelect">
-              <option value="genetic" selected>Genetic Swaps (Obamify Fast)</option>
+              <option value="genetic" selected>Genetic Swaps (Fast)</option>
               <option value="optimal">Optimal Transport (Auction)</option>
               <option value="sort">Luminance + Chroma Sort (Instant)</option>
             </select>
@@ -139,7 +139,7 @@
             <div class="subtle-presets" id="subtlePresets">
               <button class="chip-btn active" data-prox="18" data-lock="0" title="Full pixel transformation">Full Morph</button>
               <button class="chip-btn" data-prox="58" data-lock="18" title="Balanced local rearrangement">Balanced</button>
-              <button class="chip-btn" data-prox="74" data-lock="32" title="Obamify subtle mode: keeps much of source anchored">Subtle</button>
+              <button class="chip-btn" data-prox="74" data-lock="32" title="Subtle mode: keeps much of source anchored">Subtle</button>
               <button class="chip-btn" data-prox="82" data-lock="44" title="Ultra-subtle: only key contrast areas shift">Whisper</button>
             </div>
           </div>
@@ -151,7 +151,7 @@
             </div>
             <input type="range" id="proximitySlider" min="0" max="100" value="18" />
             <div class="field-help">
-              0% = full target match • High = Obamify subtle mode (pixels resist moving far)
+              0% = full target match • High = subtle mode (pixels resist moving far)
             </div>
           </div>
 
@@ -195,7 +195,7 @@
       <section class="stage-column">
         <div class="workspace-tabs" id="workspaceTabs">
           <button class="tab-pill active" data-tab="morph">Morph Studio</button>
-          <button class="tab-pill" data-tab="draw">Live Draw Mode <span class="tab-badge">Obamify</span></button>
+          <button class="tab-pill" data-tab="draw">Live Draw Mode <span class="tab-badge">Live</span></button>
         </div>
 
         <div class="canvas-frame" id="canvasFrame">
@@ -253,7 +253,7 @@
           </div>
         </div>
 
-        <!-- Live Draw Mode Toolbar (Obamify Draw Mode) -->
+        <!-- Live Draw Mode Toolbar (Draw Mode) -->
         <div class="draw-toolbar" id="drawToolbar" hidden>
           <div class="draw-row">
             <div class="swatch-strip" id="drawSwatches"></div>
@@ -336,7 +336,7 @@
             </div>
             <input type="range" id="colorAssistSlider" min="0" max="100" value="0" />
             <div class="field-help">
-              0% = strictly pure rearranged source pixels (true Obama Algorithm)
+              0% = strictly pure rearranged source pixels (pure bijective rearrangement)
             </div>
           </div>
         </section>
