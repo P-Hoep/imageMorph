@@ -1,6 +1,12 @@
-# ImageMorph Studio
+<p align="center">
+  <img src="brand/imagemorph-icon.svg" width="112" alt="imagemorph logo" />
+</p>
 
-A pixel-rearrangement image morphing studio. ImageMorph transforms one image into another by **moving the source image's pixels** — every pixel in the result comes from the source, mapped 1-to-1 (bijectively) onto the target — and animates the journey with a range of motion styles.
+<h1 align="center">imagemorph</h1>
+
+<p align="center"><strong>Every pixel, rearranged.</strong></p>
+
+imagemorph is a pixel-rearrangement image morphing studio. It transforms one image into another by **moving the source image's pixels** — every pixel in the result comes from the source, mapped 1-to-1 (bijectively) onto the target — and animates the journey with a range of motion styles.
 
 **Try it live:** <https://imagemorph.pages.dev> (hosted on Cloudflare Pages)
 
@@ -21,6 +27,7 @@ A pixel-rearrangement image morphing studio. ImageMorph transforms one image int
 | --- | --- |
 | `index.html`, `video.html`, `styles.css`, `src/` | Browser version of the studio (image morphing + video studio) |
 | `server.js` | Minimal static file server for local development |
+| `brand/` | Logo files, brand board, FigCraft source and the brand guide — see [`brand/BRAND.md`](brand/BRAND.md) |
 | `rust-app/` | Native macOS desktop app (Rust + Tauri v2 + Metal via `wgpu`) with a built-in MCP server — see [`rust-app/README.md`](rust-app/README.md) |
 
 ## Running the web app

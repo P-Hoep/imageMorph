@@ -3,23 +3,37 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ImageMorph Studio — Pixel Rearrangement Animator</title>
+  <title>imagemorph — every pixel, rearranged</title>
+  <meta name="description" content="imagemorph rearranges every pixel of one image to become another — nothing added, nothing lost. Morph images and video right in your browser." />
+  <meta name="theme-color" content="#0c0b0e" />
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="imagemorph" />
+  <meta property="og:title" content="imagemorph — every pixel, rearranged" />
+  <meta property="og:description" content="Every pixel, rearranged. Morph any image into another using only its own pixels." />
+  <meta property="og:url" content="https://imagemorph.pages.dev/" />
+  <meta property="og:image" content="https://imagemorph.pages.dev/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span><span></span><span></span><span></span>
-        </div>
-        <div>
-          <h1>ImageMorph Studio</h1>
-          <p class="subtitle">1-to-1 Bijective Pixel Rearrangement</p>
-        </div>
+        <a class="brand-home" href="./index.html" aria-label="imagemorph home">
+          <img class="brand-logo" src="./favicon.svg" alt="" width="36" height="36" />
+          <div>
+            <h1>image<span class="wm-accent">morph</span></h1>
+            <p class="subtitle">Every pixel, rearranged.</p>
+          </div>
+        </a>
         <nav class="page-nav" aria-label="Studio pages">
-          <a class="nav-link active" href="./index.html">Image Morph</a>
-          <a class="nav-link" href="./video.html">Video Pixel-Shift</a>
+          <a class="nav-link active" aria-current="page" href="./index.html">Image</a>
+          <a class="nav-link" href="./video.html">Video</a>
         </nav>
       </div>
 
@@ -36,13 +50,13 @@
           <span id="statError">ΔRGB —</span>
         </div>
         <button class="btn btn-ghost" id="btnExportPng" title="Save current canvas frame as PNG">
-          Snapshot PNG
+          PNG
         </button>
         <button class="btn btn-accent" id="btnOpenGifModal" title="Export an infinite looping or boomerang GIF">
           Export GIF
         </button>
         <button class="btn btn-primary" id="btnRecordVideo" title="Record one full morph animation as WebM video">
-          Record WebM
+          Record video
         </button>
       </div>
     </header>
@@ -54,8 +68,8 @@
           <div class="section-header">
             <h2>Images</h2>
             <div class="header-links">
-              <button class="btn-link" id="btnRandomPair" title="Pick a random pair of presets">🎲 Random</button>
-              <button class="btn-link" id="btnSwapImages" title="Swap source and target images">⇅ Swap</button>
+              <button class="btn-link" id="btnRandomPair" title="Pick a random pair of presets">Shuffle</button>
+              <button class="btn-link" id="btnSwapImages" title="Swap source and target images">Swap</button>
             </div>
           </div>
 
@@ -105,7 +119,7 @@
 
         <section class="panel-section">
           <div class="section-header">
-            <h2>Pixel Assignment Solver</h2>
+            <h2>Solver</h2>
           </div>
 
           <div class="field">
@@ -186,7 +200,7 @@
           </div>
 
           <button class="btn btn-accent btn-full" id="btnRecompute">
-            Recompute Pixel Mapping
+            Recompute mapping
           </button>
         </section>
       </aside>
@@ -194,8 +208,8 @@
       <!-- CENTER STAGE: Canvas & Playback Transport -->
       <section class="stage-column">
         <div class="workspace-tabs" id="workspaceTabs">
-          <button class="tab-pill active" data-tab="morph">Morph Studio</button>
-          <button class="tab-pill" data-tab="draw">Live Draw Mode <span class="tab-badge">Live</span></button>
+          <button class="tab-pill active" data-tab="morph">Morph</button>
+          <button class="tab-pill" data-tab="draw">Draw <span class="tab-badge">Live</span></button>
         </div>
 
         <div class="canvas-frame" id="canvasFrame">
@@ -284,7 +298,7 @@
       <aside class="panel panel-right">
         <section class="panel-section">
           <div class="section-header">
-            <h2>Animation Styles</h2>
+            <h2>Motion</h2>
             <span class="tiny-note">20 modes</span>
           </div>
           <div class="mode-list" id="modeList"></div>
@@ -292,7 +306,7 @@
 
         <section class="panel-section">
           <div class="section-header">
-            <h2>Visual Polish</h2>
+            <h2>Look</h2>
           </div>
 
           <div class="field">

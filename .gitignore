@@ -27,3 +27,6 @@ rust-app/src-tauri/gen/schemas/
 *.key
 *.p12
 *.pem
+
+# ---- Local tooling ----
+.playwright-mcp/

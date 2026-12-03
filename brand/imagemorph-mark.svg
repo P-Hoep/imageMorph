@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 18 192 216" width="192" height="216">
+  <title>imagemorph</title>
+  <rect x="26" y="51" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="77" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="103" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="129" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="155" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="181" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="26" y="207" width="22" height="22" rx="4" fill="#FF5A36"/>
+  <rect x="52" y="51" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="77" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="103" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="129" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="155" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="181" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="52" y="207" width="22" height="22" rx="4" fill="#FF6933"/>
+  <rect x="78" y="51" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="77" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="103" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="129" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="155" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="181" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="78" y="207" width="22" height="22" rx="4" fill="#FF782F"/>
+  <rect x="104" y="51" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="77" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="103" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="129" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="155" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="181" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="104" y="207" width="22" height="22" rx="4" fill="#FF862D"/>
+  <rect x="130" y="77" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="130" y="103" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="130" y="129" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="130" y="155" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="130" y="181" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="130" y="207" width="22" height="22" rx="4" fill="#FF952A"/>
+  <rect x="156" y="77" width="22" height="22" rx="4" fill="#FFA327"/>
+  <rect x="156" y="103" width="22" height="22" rx="4" fill="#FFA327"/>
+  <rect x="156" y="129" width="22" height="22" rx="4" fill="#FFA327"/>
+  <rect x="156" y="155" width="22" height="22" rx="4" fill="#FFA327"/>
+  <rect x="156" y="181" width="22" height="22" rx="4" fill="#FFA327"/>
+  <rect x="182" y="103" width="22" height="22" rx="4" fill="#FFB224"/>
+  <rect x="182" y="129" width="22" height="22" rx="4" fill="#FFB224"/>
+  <rect x="182" y="155" width="22" height="22" rx="4" fill="#FFB224"/>
+  <rect x="154" y="50" width="13" height="13" rx="3" fill="#3CE0B0" opacity=".4" transform="rotate(-9 160.5 56.5)"/>
+  <rect x="176" y="26" width="22" height="22" rx="4" fill="#3CE0B0" transform="rotate(-18 187 37)"/>
+</svg>

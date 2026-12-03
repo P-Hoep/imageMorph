@@ -3,23 +3,37 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Pixel-Shift — ImageMorph Studio</title>
+  <title>imagemorph video — every frame from one frame's pixels</title>
+  <meta name="description" content="imagemorph rearranges every pixel of one image to become another — nothing added, nothing lost. Morph images and video right in your browser." />
+  <meta name="theme-color" content="#0c0b0e" />
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="imagemorph" />
+  <meta property="og:title" content="imagemorph video — every frame from one frame's pixels" />
+  <meta property="og:description" content="Every pixel, rearranged. Morph any image into another using only its own pixels." />
+  <meta property="og:url" content="https://imagemorph.pages.dev/video.html" />
+  <meta property="og:image" content="https://imagemorph.pages.dev/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span><span></span><span></span><span></span>
-        </div>
-        <div>
-          <h1>ImageMorph Studio</h1>
-          <p class="subtitle">Video Pixel-Shift • Every Frame Built Exclusively From Frame 1's Pixels</p>
-        </div>
+        <a class="brand-home" href="./index.html" aria-label="imagemorph home">
+          <img class="brand-logo" src="./favicon.svg" alt="" width="36" height="36" />
+          <div>
+            <h1>image<span class="wm-accent">morph</span></h1>
+            <p class="subtitle">Every frame, from frame one.</p>
+          </div>
+        </a>
         <nav class="page-nav" aria-label="Studio pages">
-          <a class="nav-link" href="./index.html">Image Morph</a>
-          <a class="nav-link active" href="./video.html">Video Pixel-Shift</a>
+          <a class="nav-link" href="./index.html">Image</a>
+          <a class="nav-link active" aria-current="page" href="./video.html">Video</a>
         </nav>
       </div>
 
@@ -36,13 +50,13 @@
           <span id="statError">ΔRGB —</span>
         </div>
         <button class="btn btn-ghost" id="btnExportPng" title="Save current canvas frame as PNG">
-          Snapshot PNG
+          PNG
         </button>
         <button class="btn btn-accent" id="btnOpenGifModal" title="Export looping or boomerang GIF">
           Export GIF
         </button>
         <button class="btn btn-primary" id="btnRecordVideo" title="Export pixel-shifted video as WebM with original audio">
-          Export Video + Audio
+          Export video
         </button>
       </div>
     </header>
@@ -52,7 +66,7 @@
       <aside class="panel panel-left">
         <section class="panel-section">
           <div class="section-header">
-            <h2>Source Video</h2>
+            <h2>Source video</h2>
           </div>
 
           <div class="upload-card" id="videoDropZone">
@@ -117,7 +131,7 @@
 
         <section class="panel-section">
           <div class="section-header">
-            <h2>Frame Sampling & Solver</h2>
+            <h2>Sampling &amp; solver</h2>
           </div>
 
           <div class="field">
@@ -203,7 +217,7 @@
           </div>
 
           <button class="btn btn-accent btn-full" id="btnProcessVideo">
-            Re-Solve Video Pixel-Shift
+            Recompute video
           </button>
         </section>
       </aside>
@@ -262,14 +276,14 @@
         </div>
       </section>
 
-      <!-- RIGHT SIDEBAR: Interpolation Style & Visual Polish -->
+      <!-- RIGHT SIDEBAR: Interpolation Style & Look -->
       <aside class="panel panel-right">
         <section class="panel-section">
           <div class="section-header">
-            <h2>Quick Vibe Presets</h2>
+            <h2>Presets</h2>
             <span class="tiny-note">20 presets</span>
           </div>
-          <div class="subtle-presets" id="vibePresets">
+          <div class="subtle-presets vibe-presets" id="vibePresets">
             <button class="chip-btn" data-style="edge_cling" data-shape="circle" data-trails="1" data-edge="80" data-edge-mode="cling">Edge Magnet</button>
             <button class="chip-btn" data-style="edge_orbit" data-shape="circle" data-trails="1" data-edge="85" data-edge-mode="glow">Neon Outline</button>
             <button class="chip-btn" data-style="edge_cling" data-shape="circle" data-trails="1" data-edge="75" data-edge-mode="cling" data-slit="vertical" data-slit-depth="45" data-slit-style="smooth">Time-Slice Cling</button>
@@ -295,7 +309,7 @@
 
         <section class="panel-section">
           <div class="section-header">
-            <h2>Frame Interpolation Style</h2>
+            <h2>Motion</h2>
             <span class="tiny-note">22 styles</span>
           </div>
           <div class="mode-list" id="interpStyleList"></div>
@@ -303,7 +317,7 @@
 
         <section class="panel-section">
           <div class="section-header">
-            <h2>Visual Polish</h2>
+            <h2>Look</h2>
           </div>
 
           <div class="field">

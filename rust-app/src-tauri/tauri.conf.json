@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ImageMorph Studio",
+  "productName": "imagemorph",
   "version": "1.0.0",
   "identifier": "com.imagemorph.studio",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "ImageMorph Studio — Native Rust + Metal",
+        "title": "imagemorph",
         "width": 1440,
         "height": 920,
         "minWidth": 1024,

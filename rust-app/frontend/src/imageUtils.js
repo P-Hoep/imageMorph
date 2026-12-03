@@ -32,7 +32,7 @@ export function sampleImageToGrid(source, size, cropMode = 'cover') {
   const sw = source.naturalWidth || source.width;
   const sh = source.naturalHeight || source.height;
 
-  ctx.fillStyle = '#0b0d14';
+  ctx.fillStyle = '#0c0b0e';
   ctx.fillRect(0, 0, size, size);
 
   if (cropMode === 'stretch') {
@@ -71,7 +71,7 @@ export function sampleImageToRect(source, width, height, cropMode = 'cover') {
   const sw = source.naturalWidth || source.width;
   const sh = source.naturalHeight || source.height;
 
-  ctx.fillStyle = '#0b0d14';
+  ctx.fillStyle = '#0c0b0e';
   ctx.fillRect(0, 0, width, height);
 
   if (cropMode === 'stretch') {
@@ -105,7 +105,7 @@ export function renderThumbnailDataUrl(source, thumbSize = 180, cropMode = 'cove
   const sw = source.naturalWidth || source.width;
   const sh = source.naturalHeight || source.height;
 
-  ctx.fillStyle = '#0b0d14';
+  ctx.fillStyle = '#0c0b0e';
   ctx.fillRect(0, 0, thumbSize, thumbSize);
 
   if (cropMode === 'stretch') {
