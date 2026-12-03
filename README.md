@@ -2,6 +2,8 @@
 
 A pixel-rearrangement image morphing studio. ImageMorph transforms one image into another by **moving the source image's pixels** — every pixel in the result comes from the source, mapped 1-to-1 (bijectively) onto the target — and animates the journey with a range of motion styles.
 
+**Try it live:** <https://imagemorph.pages.dev> (hosted on Cloudflare Pages)
+
 ## Features
 
 - **Bijective pixel morphing** — a source image is rebuilt to look like a target image using only its own pixels.
