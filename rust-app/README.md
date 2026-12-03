@@ -37,11 +37,12 @@ Add to your MCP client config (Antigravity, Claude Desktop, Cursor, etc.):
 {
   "mcpServers": {
     "imagemorph": {
-      "command": "/Users/patrickhoepner/Documents/GitHub/imageMorph/rust-app/src-tauri/target/release/imagemorph-mcp"
+      "command": "/path/to/imageMorph/rust-app/src-tauri/target/release/imagemorph-mcp"
     }
   }
 }
 ```
+Replace `/path/to/imageMorph` with the absolute path to your clone of this repository.
 *(Or invoke the main binary with `"args": ["--mcp"]`.)*
 
 ### Exposed MCP Tools
